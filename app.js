@@ -23,9 +23,9 @@ module.exports = app => {
     });
 
     server.on('upgrade', (request, socket, head) => {
-      console.log('upgrade', request.url);
+      const url = request.url || '';
 
-      if (request.url === '/ws') {
+      if (url === '/ws') {
         wss.handleUpgrade(request, socket, head, ws => {
           wss.emit('connection', ws, request);
         });
@@ -36,10 +36,18 @@ module.exports = app => {
 
     wss.on('connection', ws => {
       console.log('WebSocket Connected');
-
       app.punchWsClients.add(ws);
 
+      // 标记连接活跃
+      ws.isAlive = true;
+
+      // 心跳检测：收到 pong 回复标记为活跃
+      ws.on('pong', () => {
+        ws.isAlive = true;
+      });
+
       ws.on('close', () => {
+        console.log('WebSocket Disconnected');
         app.punchWsClients.delete(ws);
       });
 
@@ -49,5 +57,23 @@ module.exports = app => {
     });
 
     app.punchWss = wss;
+
+    // 心跳保活定时器：每 30 秒 ping 一次，断开无响应的连接
+    const heartbeatInterval = setInterval(() => {
+      wss.clients.forEach(ws => {
+        if (ws.isAlive === false) {
+          console.log('WebSocket heartbeat timeout, terminating');
+          app.punchWsClients.delete(ws);
+          return ws.terminate();
+        }
+        ws.isAlive = false;
+        ws.ping();
+      });
+    }, 30000);
+
+    // 服务关闭时清理定时器
+    app.beforeClose(() => {
+      clearInterval(heartbeatInterval);
+    });
   });
 };
