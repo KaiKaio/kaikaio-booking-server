@@ -1,7 +1,6 @@
 import { Service } from 'egg';
 import nodes from '../config/nodes';
 import net from 'node:net';
-import { exec } from 'node:child_process';
 
 type ProbeConfig =
   | { type: 'tcp'; port: number }
@@ -22,17 +21,21 @@ interface AppWithPunch {
 
 
 abstract class ProbeStrategy {
-  // eslint-disable-next-line no-unused-vars
   abstract probe(ip: string, config: ProbeConfig): Promise<boolean>;
-  // eslint-disable-next-line no-unused-vars
   abstract label(config: ProbeConfig): string;
 }
 
+/**
+ * TCP 端口探测策略
+ * 同时用于原本的 'tcp' 和 'ping' 两种类型
+ * - 'tcp': 使用配置中指定的端口
+ * - 'ping': 使用默认端口 22（SSH），兼容性最好
+ */
 class TcpProbe extends ProbeStrategy {
   async probe(ip: string, config: ProbeConfig): Promise<boolean> {
-    if (config.type !== 'tcp') return false;
+    const port = config.type === 'tcp' ? config.port : 22;
     return new Promise(resolve => {
-      const socket = net.createConnection({ host: ip, port: config.port }, () => {
+      const socket = net.createConnection({ host: ip, port }, () => {
         socket.destroy();
         resolve(true);
       });
@@ -49,29 +52,14 @@ class TcpProbe extends ProbeStrategy {
   }
 
   label(config: ProbeConfig): string {
-    return config.type === 'tcp' ? `TCP:${config.port}` : 'TCP';
-  }
-}
-
-class PingProbe extends ProbeStrategy {
-  async probe(ip: string, _config: ProbeConfig): Promise<boolean> {
-    console.log(_config);
-    return new Promise(resolve => {
-      exec(`ping -c 1 -W 3 ${ip}`, err => {
-        resolve(!err);
-      });
-    });
-  }
-
-  label(_config: ProbeConfig): string {
-    console.log(_config);
-    return 'PING';
+    if (config.type === 'tcp') return `TCP:${config.port}`;
+    return 'ICMP/Ping (TCP:22)';
   }
 }
 
 const probeStrategies: Record<string, ProbeStrategy> = {
   tcp: new TcpProbe(),
-  ping: new PingProbe(),
+  ping: new TcpProbe(),
 };
 
 function getStrategy(type: string): ProbeStrategy {
@@ -162,7 +150,7 @@ export default class PunchService extends Service {
     const app = this.app as any;
     const strategy = getStrategy(probe.type);
 
-    const tick = async (): Promise<void> => {
+    while (true) {
       const currentTask: PunchTask | null = app.punchTask;
       if (!currentTask || !currentTask.running) return;
 
@@ -191,10 +179,7 @@ export default class PunchService extends Service {
       }
 
       await this.sleep(interval);
-      return tick();
-    };
-
-    tick();
+    }
   }
 
   private sleep(ms: number): Promise<void> {
