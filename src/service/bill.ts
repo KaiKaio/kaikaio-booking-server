@@ -186,7 +186,29 @@ export default class BillService extends Service {
       }
       return null;
     } catch (error: any) {
+      // 周期账单唯一键冲突（并发重复提交）：返回已存在的账单，实现幂等
+      if (error.code === 'ER_DUP_ENTRY' && params.recurring_cfg_id && params.recurring_due_date) {
+        return this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date);
+      }
       this.logger.error('Service - Bill - add - Error:', error.message);
+      return null;
+    }
+  }
+
+  // 按 (用户, 周期配置 id, 账期) 查重，用于周期账单幂等生成
+  async findRecurring(user_id: string | number, recurring_cfg_id: string, recurring_due_date: string): Promise<Bill | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    try {
+      const sql = `
+        SELECT * FROM bill
+        WHERE user_id = ? AND recurring_cfg_id = ? AND recurring_due_date = ?
+        LIMIT 1
+      `;
+      const result = await app.mysql.query(sql, [ user_id, recurring_cfg_id, recurring_due_date ]);
+      return result && result.length > 0 ? result[0] as Bill : null;
+    } catch (error: any) {
+      this.logger.error('Service - Bill - findRecurring - Error:', error.message);
       return null;
     }
   }

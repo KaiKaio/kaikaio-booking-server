@@ -28,6 +28,38 @@ export interface Bill {
   remark?: string;
   client_local_id?: string; // 客户端本地ID
   create_time?: number;
+  recurring_cfg_id?: string | null; // 周期账单配置ID（remark 中提取）
+  recurring_due_date?: string | null; // 周期账单账期 YYYY-MM-DD
+}
+
+// 预算配置类型
+export interface Budget {
+  id?: number;
+  user_id: string | number;
+  scope: 'total' | 'category'; // total: 月度总预算, category: 分类预算
+  category_id: number; // scope=total 时为 0
+  amount: number;
+  updated_at: number; // 毫秒时间戳
+}
+
+// 配置同步条目（类型化 KV 同步）
+export interface ConfigSyncItem {
+  id?: number;
+  user_id?: string | number;
+  type: string; // recurring_bill / bill_template / reminder_settings
+  config_id: string; // 客户端配置ID
+  payload: any; // JSON 透传
+  deleted: boolean;
+  updated_at: number; // 客户端版本时间戳（毫秒）
+}
+
+// 连记数据统计
+export interface StreakData {
+  currentStreak: number;
+  longestStreak: number;
+  totalDays: number;
+  checkedToday: boolean;
+  milestonesReached: number[];
 }
 
 // 账单类型

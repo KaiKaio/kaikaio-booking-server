@@ -33,6 +33,20 @@ export default (app: Application): void => {
   router.get('/api/books/list', _jwt, controller.books.list); // 获取账本列表
   router.post('/api/books/add', _jwt, controller.books.add); // 添加账本
 
+  // 习惯激励
+  router.post('/api/habit/checkIn', _jwt, controller.habit.checkIn); // 记账打卡
+  router.get('/api/habit/streak', _jwt, controller.habit.streak); // 查询连记数据
+
+  // 预算辅助
+  router.get('/api/budget/list', _jwt, controller.budget.list); // 预算配置列表
+  router.post('/api/budget/save', _jwt, controller.budget.save); // 新增/更新预算
+  router.post('/api/budget/delete', _jwt, controller.budget.delete); // 删除预算
+  router.get('/api/budget/progress', _jwt, controller.budget.progress); // 月度预算进度
+
+  // 配置同步
+  router.post('/api/sync/pull', _jwt, controller.sync.pull); // 增量拉取配置
+  router.post('/api/sync/push', _jwt, controller.sync.push); // 批量推送配置
+
   // Note 路由
   router.get('/api/note/list', _jwt, controller.note.list); // 获取笔记列表
   router.post('/api/note/add', _jwt, controller.note.add); // 添加笔记

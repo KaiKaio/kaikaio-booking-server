@@ -6,6 +6,9 @@ import { ApiResponse, Bill } from '../types';
 
 dayjs.extend(customParseFormat);
 
+// 周期账单 remark 结构化标记：[周期]{name}|cfg:{配置id}|due:{账期YYYY-MM-DD}
+const RECURRING_REMARK_RE = /^\[周期\].*\|cfg:([^|]+)\|due:(\d{4}-\d{2}-\d{2})$/;
+
 interface BillItem {
 	type_id: number;
 	type_name: string;
@@ -359,6 +362,34 @@ export default class BillController extends Controller {
       const decode = await app.jwt.verify(token, app.config.jwt.secret);
       if (!decode) return;
       const user_id = decode.userid;
+      if (!user_id && user_id !== 0) {
+        ctx.body = {
+          code: 500,
+          msg: '用户id不能为空',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      // 解析周期账单结构化标记，解析失败按普通账单处理（兼容历史数据与手动记账）
+      const recurringMatch = remark ? remark.match(RECURRING_REMARK_RE) : null;
+      if (recurringMatch) {
+        const [ , cfgId, dueDate ] = recurringMatch;
+        // 命中 (用户, cfg id, due 账期) 唯一键：不新增，返回已存在账单，客户端静默去重
+        const existing = await ctx.service.bill.findRecurring(user_id, cfgId, dueDate);
+        if (existing) {
+          ctx.body = {
+            code: 200,
+            msg: '请求成功',
+            data: {
+              ...existing,
+              client_local_id,
+            },
+          } as ApiResponse;
+          return;
+        }
+      }
+
       const result = await ctx.service.bill.add({
         amount,
         type_id,
@@ -367,7 +398,17 @@ export default class BillController extends Controller {
         pay_type,
         remark,
         user_id,
+        recurring_cfg_id: recurringMatch ? recurringMatch[1] : null,
+        recurring_due_date: recurringMatch ? recurringMatch[2] : null,
       } as Bill);
+      if (!result) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
       ctx.body = {
         code: 200,
         msg: '请求成功',
