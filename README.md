@@ -102,7 +102,7 @@ npm install
 创建 `.env` 文件（可选）或配置环境变量：
 
 ```bash
-# JWT
+# JWT（RSA 公钥，签发与验签共用；也可将 pem 放到 config/ssl_key/rsa_public_key.pem 自动读取）
 JWT_PUBLIC_KEY=your_public_key_here
 JWT_SECRET_KEY=your_secret_key_here
 
@@ -116,6 +116,19 @@ MYSQL_DATABASE=kaikaio_booking
 # 应用
 APP_PORT=7009
 ```
+
+> ⚠️ **自托管部署必读：远程用户服务**
+>
+> 登录 / 注册 / 刷新 token / 用户信息都通过 `REMOTE_USER_SERVICE_URL` 转发到独立的用户服务，**默认值是 `http://127.0.0.1:4000`**。
+> 若自托管时没有同时部署该用户服务，register / login / refresh 会全部返回 500。
+> 为此必须显式配置：
+>
+> ```bash
+> REMOTE_USER_SERVICE_URL=http://127.0.0.1:4000
+> ```
+>
+> 自托管最小可用所需的完整环境变量清单：`JWT_PUBLIC_KEY`（或 `config/ssl_key/rsa_public_key.pem`）、`MYSQL_*`、`REMOTE_USER_SERVICE_URL`、`APP_PORT`。
+> `/api/user/public_key` 返回的公钥与签发 JWT 的密钥同源（`config.jwt.secret`），只配 pem 文件不配环境变量也能正常登录。
 
 ### 初始化数据库
 

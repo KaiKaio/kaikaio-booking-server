@@ -563,7 +563,9 @@ export default class UserController extends Controller {
       code: 200,
       msg: 'success',
       data: {
-        publicKey: process.env.JWT_PUBLIC_KEY || '',
+        // 与签发 JWT 的密钥同源：config.jwt.secret 的来源见 config/config.default.js
+        // （优先 process.env.JWT_PUBLIC_KEY，缺失时回退读取 config/ssl_key/rsa_public_key.pem）
+        publicKey: this.app.config.jwt?.secret || '',
       },
     };
   }

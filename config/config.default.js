@@ -70,7 +70,9 @@ module.exports = appInfo => {
   };
   config.cors = {
     // origin:'*', //允许所有跨域访问，注释掉则允许上面 白名单 访问
-    credentials: true, // 允许 Cookie 跨域跨域
+    // App 使用请求头 Authorization 传递 token，不依赖 Cookie，因此关闭 credentials，
+    // 避免 domainWhiteList:['*'] + credentials:true 这一跨域高危组合。
+    credentials: false, // 不允许 Cookie 跨域
     allowMethods: 'GET,HEAD,PUT,POST,DELETE,PATCH',
   };
 
