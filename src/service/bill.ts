@@ -26,6 +26,19 @@ interface BillListResult {
   incomeTotal: { 'SUM(amount)': number }[];
 }
 
+interface TypeBreakdownParams {
+  id: number;
+  start: string;
+  end: string;
+}
+
+export interface TypeBreakdownItem {
+  type_id: number;
+  type_name: string;
+  pay_type: number;
+  amount: number;
+}
+
 // pay_type 归一化：仅接受 1（支出）/ 2（收入），其余一律返回 0
 export function normalizePayType(v: unknown): number {
   const n = Number(v);
@@ -103,7 +116,7 @@ export default class BillService extends Service {
       FROM bill b
       LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
       WHERE ${mainWhereConditions.join(' AND ')}
-      ORDER BY UNIX_TIMESTAMP(b.date) ${safeOrderBy}, b.id DESC
+      ORDER BY b.date ${safeOrderBy}, b.id DESC
     `;
 
     if (!isAll) {
@@ -134,10 +147,13 @@ export default class BillService extends Service {
     `;
 
     try {
-      const result = await app.mysql.query<Bill[]>(sql, params);
-      const total = await app.mysql.query<{ 'COUNT(*)': number }[]>(totalSql, totalParams);
-      const expenseTotal = await app.mysql.query<{ 'SUM(amount)': number }[]>(expenseSql, expenseParams);
-      const incomeTotal = await app.mysql.query<{ 'SUM(amount)': number }[]>(inComeSql, incomeParams);
+      // 四条 SQL 无数据依赖，并行发出减少串行往返；任一失败整体失败（与原串行行为一致）
+      const [ result, total, expenseTotal, incomeTotal ] = await Promise.all([
+        app.mysql.query<Bill[]>(sql, params),
+        app.mysql.query<{ 'COUNT(*)': number }[]>(totalSql, totalParams),
+        app.mysql.query<{ 'SUM(amount)': number }[]>(expenseSql, expenseParams),
+        app.mysql.query<{ 'SUM(amount)': number }[]>(inComeSql, incomeParams),
+      ]);
       const normalizedResult = result.map((row: any) => ({
         ...row,
         pay_type: normalizePayType(row.pay_type),
@@ -159,6 +175,37 @@ export default class BillService extends Service {
       };
     } catch (error: any) {
       this.logger.error('Service - Bill - list - Error:', error.message);
+      return null;
+    }
+  }
+
+  // 按分类与收支类型聚合金额（/api/bill/data 收支构成），聚合下推到 SQL，按金额降序
+  async typeBreakdown({ id, start, end }: TypeBreakdownParams): Promise<TypeBreakdownItem[] | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    const startStr = start.length === 10 ? `${start} 00:00:00` : start;
+    const endStr = end.length === 10 ? `${end} 23:59:59` : end;
+    try {
+      const sql = `
+        SELECT b.type_id,
+               COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name,
+               b.pay_type,
+               SUM(b.amount) AS amount
+        FROM bill b
+        LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
+        WHERE b.user_id = ? AND b.date BETWEEN ? AND ?
+        GROUP BY b.type_id, type_name, b.pay_type
+        ORDER BY amount DESC
+      `;
+      const result = await app.mysql.query(sql, [ id, startStr, endStr ]);
+      return result.map((row: any) => ({
+        type_id: row.type_id,
+        type_name: row.type_name,
+        pay_type: normalizePayType(row.pay_type),
+        amount: normalizeAmount(row.amount),
+      }));
+    } catch (error: any) {
+      this.logger.error('Service - Bill - typeBreakdown - Error:', error.message);
       return null;
     }
   }

@@ -17,13 +17,6 @@ const formatBillOutput = (bill: any): any => {
   } : bill;
 };
 
-interface BillItem {
-	type_id: number;
-	type_name: string;
-	pay_type: number;
-	amount: number;
-}
-
 export default class BillController extends Controller {
   /**
    * @swagger
@@ -916,14 +909,21 @@ export default class BillController extends Controller {
         } as ApiResponse;
         return;
       }
-      const result = await ctx.service.bill.list({
-        id: user_id,
-        start,
-        end,
-        isAll: true,
-      });
+      const [ result, breakdown ] = await Promise.all([
+        ctx.service.bill.list({
+          id: user_id,
+          start,
+          end,
+          isAll: true,
+        }),
+        ctx.service.bill.typeBreakdown({
+          id: user_id,
+          start,
+          end,
+        }),
+      ]);
 
-      if (!result) {
+      if (!result || !breakdown) {
         ctx.body = {
           code: 500,
           msg: '查询失败',
@@ -932,32 +932,19 @@ export default class BillController extends Controller {
         return;
       }
 
-      const { result: list, expenseTotal, incomeTotal } = result;
+      const { expenseTotal, incomeTotal } = result;
 
       const expenseReuslt = Number(expenseTotal[0]['SUM(amount)'] || 0);
       const incomeReuslt = Number(incomeTotal[0]['SUM(amount)'] || 0);
 
-      // 获取收支构成
-      const total_data = list
-        .reduce((arr: BillItem[], cur: any) => {
-          const index = arr.findIndex((item: BillItem) => item.type_id === cur.type_id);
-          if (index > -1) {
-            arr[index].amount += Number(cur.amount);
-          } else {
-            arr.push({
-              type_id: cur.type_id,
-              type_name: cur.type_name,
-              pay_type: cur.pay_type,
-              amount: Number(cur.amount),
-            });
-          }
-          return arr;
-        }, [] as BillItem[])
-        .map((item: BillItem) => {
-          const newItem = item as BillItem & { number: number };
-          newItem.number = Number(Number(item.amount).toFixed(2));
-          return newItem;
-        });
+      // 收支构成：SQL 聚合按金额降序（原 JS reduce 为出现顺序，排序变化为预期行为）
+      const total_data = breakdown.map(item => ({
+        type_id: item.type_id,
+        type_name: item.type_name,
+        pay_type: item.pay_type,
+        amount: item.amount,
+        number: Number(Number(item.amount).toFixed(2)),
+      }));
 
       ctx.body = {
         code: 200,

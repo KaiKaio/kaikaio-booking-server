@@ -516,6 +516,9 @@ describe('test/app/controller/bill.test.ts', () => {
         const token = createToken(1);
         mock(app, 'mysql', {
           query: async (sql: string, params: any[]) => {
+            if (sql.includes('GROUP BY')) {
+              return [{ type_id: 1, type_name: '餐饮', pay_type: 1, amount: 1000 }];
+            }
             if (sql.includes('SUM(amount)') && params[params.length - 1] === 1) return [{ 'SUM(amount)': 1000 }];
             if (sql.includes('SUM(amount)') && params[params.length - 1] === 2) return [{ 'SUM(amount)': 5000 }];
             return [
@@ -532,12 +535,21 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.code === 200);
         assert.strictEqual(res.body.data.total_expense, '1000.00');
         assert.strictEqual(res.body.data.total_income, '5000.00');
+        assert.strictEqual(res.body.data.total_data.length, 1);
+        assert.strictEqual(res.body.data.total_data[0].type_id, 1);
+        assert.strictEqual(res.body.data.total_data[0].type_name, '餐饮');
+        assert.strictEqual(res.body.data.total_data[0].pay_type, 1);
+        assert.strictEqual(res.body.data.total_data[0].amount, 1000);
+        assert.strictEqual(res.body.data.total_data[0].number, 1000);
       });
 
       it('should handle string SUM(amount) from mysql2 without throwing', async () => {
         const token = createToken(1);
         mock(app, 'mysql', {
           query: async (sql: string, params: any[]) => {
+            if (sql.includes('GROUP BY')) {
+              return [{ type_id: 1, type_name: '餐饮', pay_type: '1', amount: '1000.50' }];
+            }
             if (sql.includes('SUM(amount)') && params[params.length - 1] === 1) {
               return [{ 'SUM(amount)': '1000.50' }];
             }
@@ -560,6 +572,39 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.data.total_income, '5000.00');
         assert.strictEqual(res.body.data.total_data[0].pay_type, 1);
         assert.strictEqual(res.body.data.total_data[0].amount, 1000.5);
+        assert.strictEqual(res.body.data.total_data[0].number, 1000.5);
+      });
+
+      it('should build total_data from typeBreakdown with complete fields', async () => {
+        const token = createToken(1);
+        let breakdownSql = '';
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('GROUP BY')) {
+              breakdownSql = sql;
+              return [
+                { type_id: 1, type_name: '餐饮', pay_type: 1, amount: '1000.50' },
+                { type_id: 2, type_name: '工资', pay_type: 2, amount: 5000 },
+              ];
+            }
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 1) return [{ 'SUM(amount)': 1000.5 }];
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 2) return [{ 'SUM(amount)': 5000 }];
+            return [
+              { id: 1, pay_type: '1', amount: 1000.5, type_id: '1', type_name: '餐饮' },
+            ];
+          },
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/data')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-12-31' });
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(breakdownSql.includes('GROUP BY'));
+        assert.deepStrictEqual(res.body.data.total_data, [
+          { type_id: 1, type_name: '餐饮', pay_type: 1, amount: 1000.5, number: 1000.5 },
+          { type_id: 2, type_name: '工资', pay_type: 2, amount: 5000, number: 5000 },
+        ]);
       });
     });
 

@@ -24,8 +24,23 @@ export default class HabitService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      const sql = 'SELECT DISTINCT DATE(date) AS day FROM bill WHERE user_id = ? ORDER BY day ASC';
-      const result = await app.mysql.query(sql, [ user_id ]);
+      // 先取最早账单日（MIN(date) 可走 (user_id, date) 索引）
+      const minSql = 'SELECT MIN(date) AS min_date FROM bill WHERE user_id = ?';
+      const minResult = await app.mysql.query(minSql, [ user_id ]);
+      const minDate = minResult && minResult.length ? (minResult[0] as any).min_date : null;
+      // 无账单直接返回空数组，保持与原 DISTINCT 查询一致的行为
+      if (!minDate) return [];
+
+      // 按自然日范围扫描（利用 (user_id, date) 复合索引，避免 DATE(date) 包裹列导致全表扫描）
+      const start = dayjs(minDate).format('YYYY-MM-DD 00:00:00');
+      const end = dayjs().add(1, 'day').format('YYYY-MM-DD 00:00:00');
+      const rangeSql = `
+        SELECT MIN(date) AS day FROM bill
+        WHERE user_id = ? AND date >= ? AND date < ?
+        GROUP BY DATE(date)
+        ORDER BY MIN(date)
+      `;
+      const result = await app.mysql.query(rangeSql, [ user_id, start, end ]);
       return result.map((item: any) => dayjs(item.day).format('YYYY-MM-DD'));
     } catch (error: any) {
       this.logger.error('Service - Habit - getRecordDays - Error:', error.message);

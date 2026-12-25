@@ -213,6 +213,108 @@ describe('test/app/service/bill.test.ts', () => {
         assert.strictEqual(result.expenseTotal[0]['SUM(amount)'], 0);
         assert.strictEqual(result.incomeTotal[0]['SUM(amount)'], 0);
       });
+
+      it('should issue four SQL queries in parallel and sort by b.date without function wrapper', async () => {
+        const capturedSqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            capturedSqls.push(sql);
+            if (!sql) return [];
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 1 }];
+            if (sql.includes('SUM(amount)') && sql.includes('pay_type = ?')) return [{ 'SUM(amount)': 10 }];
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.list({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+          pageNum: 1,
+          pageSize: 10,
+        });
+
+        assert(result);
+        assert(capturedSqls.length >= 4);
+        const mainSql = capturedSqls.find(item => item.includes('LEFT JOIN type'));
+        assert(mainSql);
+        assert(mainSql.includes('ORDER BY b.date'));
+        assert(!mainSql.includes('UNIX_TIMESTAMP('));
+      });
+    });
+
+    describe('typeBreakdown()', () => {
+      it('should aggregate in SQL and normalize amount/pay_type', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return [
+              { type_id: 1, type_name: '餐饮', pay_type: '1', amount: '1100.50' },
+              { type_id: 2, type_name: '工资', pay_type: 2, amount: 5000 },
+              { type_id: 3, type_name: '未知', pay_type: 'x', amount: null },
+            ];
+          },
+        });
+
+        const result = await ctx.service.bill.typeBreakdown({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+        });
+
+        assert(result);
+        assert(capturedSql.includes('LEFT JOIN type'));
+        assert(capturedSql.includes('GROUP BY b.type_id'));
+        assert(capturedSql.includes('COALESCE(NULLIF(t.name, \'\'), b.type_name)'));
+        assert(capturedSql.includes('ORDER BY amount DESC'));
+        assert.deepStrictEqual(capturedParams, [ 1, '2026-01-01 00:00:00', '2026-12-31 23:59:59' ]);
+        assert.strictEqual(result[0].type_id, 1);
+        assert.strictEqual(result[0].type_name, '餐饮');
+        assert.strictEqual(typeof result[0].amount, 'number');
+        assert.strictEqual(result[0].amount, 1100.5);
+        assert.strictEqual(result[0].pay_type, 1);
+        assert.strictEqual(result[1].amount, 5000);
+        assert.strictEqual(result[2].amount, 0);
+        assert.strictEqual(result[2].pay_type, 0);
+      });
+
+      it('should keep full datetime bounds untouched', async () => {
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (_sql: string, params: any[]) => {
+            capturedParams = params;
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.typeBreakdown({
+          id: 1,
+          start: '2026-01-01 08:00:00',
+          end: '2026-12-31 18:00:00',
+        });
+
+        assert(result);
+        assert.deepStrictEqual(capturedParams, [ 1, '2026-01-01 08:00:00', '2026-12-31 18:00:00' ]);
+      });
+
+      it('should return null on query error', async () => {
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('Database error');
+          },
+        });
+
+        const result = await ctx.service.bill.typeBreakdown({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+        });
+
+        assert(result === null);
+      });
     });
 
     /**
