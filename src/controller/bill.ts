@@ -1062,11 +1062,15 @@ export default class BillController extends Controller {
    *                 description: CSV文件
    *     responses:
    *       200:
-   *         description: 导入成功
+   *         description: 导入成功，data 结构为 { total: number, imported: number, invalid: number }
    *         content:
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 请上传文件 / 没有有效数据行
+   *       500:
+   *         description: 系统错误
    */
   async import(): Promise<void> {
     const { ctx, app } = this;
@@ -1082,19 +1086,35 @@ export default class BillController extends Controller {
     const file = files[0];
 
     if (!file.filepath) {
+      ctx.body = {
+        code: 400,
+        msg: '请上传文件',
+        data: null,
+      } as ApiResponse;
       return;
     }
-
-    const res = await csvtojson().fromFile(file.filepath);
 
     try {
       const token = ctx.request.header.authorization as string;
       const decode = await app.jwt.verify(token, app.config.jwt.secret);
       if (!decode) {
+        ctx.body = {
+          code: 401,
+          msg: 'token无效',
+          data: null,
+        } as ApiResponse;
         return;
       }
 
       const user_id = decode.userid;
+      if (user_id === undefined) {
+        ctx.body = {
+          code: 401,
+          msg: 'token无效',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
 
       const typeList = await ctx.service.type.list(String(user_id));
 
@@ -1105,22 +1125,55 @@ export default class BillController extends Controller {
         });
       }
 
-      const params = res.map((item: any) => ({
-        amount: item['金额'],
-        type_id: dataMapIsTimiApp[item['账目名称']] || 999,
-        type_name: item['账目名称'],
-        date: item['时间'],
-        pay_type: item['类型'] === '支出' ? 1 : 2, // 收入支出
-        remark: item['备注'],
-        user_id,
-      })) as Bill[];
+      const res = await csvtojson().fromFile(file.filepath);
 
-      await ctx.service.bill.add(params[0]); // 注意：这里原代码可能有bug，应该是batchAdd
+      let invalid = 0;
+      const valid: Bill[] = [];
+      res.forEach((item: any) => {
+        const amount = Number(item['金额']);
+        const time = item['时间'];
+        if (!Number.isFinite(amount) || amount <= 0 || !time || !dayjs(time).isValid()) {
+          invalid++;
+          return;
+        }
+        valid.push({
+          amount,
+          type_id: dataMapIsTimiApp[item['账目名称']] || 999,
+          type_name: item['账目名称'],
+          date: dayjs(time).format('YYYY-MM-DD HH:mm:ss'),
+          pay_type: item['类型'] === '支出' ? 1 : 2,
+          remark: item['备注'],
+          user_id,
+        });
+      });
+
+      if (valid.length === 0) {
+        ctx.body = {
+          code: 400,
+          msg: '导入失败：没有有效数据行',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const result = await ctx.service.bill.batchAdd(valid);
+      if (!result || result instanceof Error || result.affectedRows === 0) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
 
       ctx.body = {
         code: 200,
-        msg: '请求成功',
-        data: null,
+        msg: '导入成功',
+        data: {
+          total: res.length,
+          imported: result.affectedRows,
+          invalid,
+        },
       } as ApiResponse;
     } catch (error) {
       ctx.body = {
@@ -1128,6 +1181,8 @@ export default class BillController extends Controller {
         msg: '系统错误',
         data: null,
       } as ApiResponse;
+    } finally {
+      ctx.cleanupRequestFiles();
     }
   }
 }

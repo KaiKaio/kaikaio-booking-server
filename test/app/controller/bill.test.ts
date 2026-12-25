@@ -440,7 +440,6 @@ describe('test/app/controller/bill.test.ts', () => {
 
       it('should import CSV file successfully', async () => {
         const token = createToken(1);
-        // Create a temporary CSV file for testing
         const csvContent = '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐\n工资,5000,收入,2026-03-01,月薪';
         const tmpDir = path.join(__dirname, '../../../run');
         if (!fs.existsSync(tmpDir)) {
@@ -449,12 +448,16 @@ describe('test/app/controller/bill.test.ts', () => {
         const tmpFile = path.join(tmpDir, 'test-import.csv');
         fs.writeFileSync(tmpFile, csvContent);
 
+        let captured: any[] = [];
         mock(app, 'mysql', {
           query: async () => [
             { id: 1, name: '餐饮' },
             { id: 2, name: '工资' },
           ],
-          insert: async () => ({ affectedRows: 1 }),
+          insert: async (_table: string, params: any[]) => {
+            captured = params;
+            return { affectedRows: 2 };
+          },
         });
 
         const res = await app.httpRequest()
@@ -464,7 +467,117 @@ describe('test/app/controller/bill.test.ts', () => {
 
         assert(res.status === 200);
         assert(res.body.code === 200);
-        assert(res.body.msg === '请求成功');
+        assert(res.body.msg === '导入成功');
+        assert.strictEqual(res.body.data.total, 2);
+        assert.strictEqual(res.body.data.imported, 2);
+        assert.strictEqual(res.body.data.invalid, 0);
+        assert.strictEqual(captured.length, 2);
+
+        // Clean up
+        fs.unlinkSync(tmpFile);
+      });
+
+      it('should skip invalid rows and import valid rows', async () => {
+        const token = createToken(1);
+        const csvContent = '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐\n工资,,收入,2026-03-01,月薪\n交通,50,支出,2026-03-19,打车';
+        const tmpDir = path.join(__dirname, '../../../run');
+        if (!fs.existsSync(tmpDir)) {
+          fs.mkdirSync(tmpDir, { recursive: true });
+        }
+        const tmpFile = path.join(tmpDir, 'test-import-partial.csv');
+        fs.writeFileSync(tmpFile, csvContent);
+
+        let captured: any[] = [];
+        mock(app, 'mysql', {
+          query: async () => [
+            { id: 1, name: '餐饮' },
+            { id: 2, name: '工资' },
+          ],
+          insert: async (_table: string, params: any[]) => {
+            captured = params;
+            return { affectedRows: 2 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/import')
+          .set('Authorization', token)
+          .attach('file', tmpFile);
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert.strictEqual(res.body.data.total, 3);
+        assert.strictEqual(res.body.data.imported, 2);
+        assert.strictEqual(res.body.data.invalid, 1);
+        assert.strictEqual(captured.length, 2);
+
+        // Clean up
+        fs.unlinkSync(tmpFile);
+      });
+
+      it('should return 400 when all rows are invalid', async () => {
+        const token = createToken(1);
+        const csvContent = '账目名称,金额,类型,时间,备注\n餐饮,,支出,2026-03-18,午餐';
+        const tmpDir = path.join(__dirname, '../../../run');
+        if (!fs.existsSync(tmpDir)) {
+          fs.mkdirSync(tmpDir, { recursive: true });
+        }
+        const tmpFile = path.join(tmpDir, 'test-import-invalid.csv');
+        fs.writeFileSync(tmpFile, csvContent);
+
+        let insertCalled = false;
+        mock(app, 'mysql', {
+          query: async () => [
+            { id: 1, name: '餐饮' },
+            { id: 2, name: '工资' },
+          ],
+          insert: async () => {
+            insertCalled = true;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/import')
+          .set('Authorization', token)
+          .attach('file', tmpFile);
+
+        assert(res.status === 200);
+        assert(res.body.code === 400);
+        assert(res.body.msg.includes('没有有效数据行'));
+        assert.strictEqual(insertCalled, false);
+
+        // Clean up
+        fs.unlinkSync(tmpFile);
+      });
+
+      it('should return 500 when batchAdd fails', async () => {
+        const token = createToken(1);
+        const csvContent = '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐';
+        const tmpDir = path.join(__dirname, '../../../run');
+        if (!fs.existsSync(tmpDir)) {
+          fs.mkdirSync(tmpDir, { recursive: true });
+        }
+        const tmpFile = path.join(tmpDir, 'test-import-fail.csv');
+        fs.writeFileSync(tmpFile, csvContent);
+
+        mock(app, 'mysql', {
+          query: async () => [
+            { id: 1, name: '餐饮' },
+            { id: 2, name: '工资' },
+          ],
+          insert: async () => {
+            throw new Error('db down');
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/import')
+          .set('Authorization', token)
+          .attach('file', tmpFile);
+
+        assert(res.status === 200);
+        assert(res.body.code === 500);
 
         // Clean up
         fs.unlinkSync(tmpFile);
