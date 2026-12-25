@@ -36,7 +36,10 @@ module.exports = appInfo => {
   }
 
   // use for cookie sign key, should change to your own and keep security
-  config.keys = appInfo.name + '_1606747991901_2392';
+  config.keys = process.env.EGG_KEYS || '';
+  if (!config.keys) {
+    throw new Error('[config] 缺少环境变量 EGG_KEYS，请在 .env 或环境变量中设置随机字符串（≥32 位）');
+  }
 
   // add your middleware config here
   config.middleware = [ 'apiLogger' ];
@@ -89,16 +92,20 @@ module.exports = appInfo => {
       connectionLimit: 3, // 最大连接数
       waitForConnections: true,
       queueLimit: 0, // 队列中的请求数限制，0为不限制
-      host: process.env.MYSQL_HOST || '10.242.46.156',
+      host: process.env.MYSQL_HOST,
       port: process.env.MYSQL_PORT || '3306',
       user: process.env.MYSQL_USER || 'root',
-      password: process.env.MYSQL_PASSWORD || 'chenkaiwei042',
+      password: process.env.MYSQL_PASSWORD,
       database: process.env.MYSQL_DB || 'kaikaio-booking-db',
       charset: 'utf8mb4',
     },
     app: true,
     agent: false,
   };
+
+  if (exports.mysql.enable && (!process.env.MYSQL_HOST || !process.env.MYSQL_PASSWORD)) {
+    throw new Error('[config] 数据库已启用但缺少环境变量 MYSQL_HOST / MYSQL_PASSWORD，请设置后重启（或 ENABLE_DATABASE=false 关闭数据库）');
+  }
 
   config.cluster = {
     listen: {

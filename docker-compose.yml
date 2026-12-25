@@ -10,14 +10,16 @@ services:
       - .env
     environment:
       - PORT=7009
+      - EGG_WORKERS=1
       - REMOTE_USER_SERVICE_URL=http://host.docker.internal:4000
-      - MYSQL_HOST=host.docker.internal
-      - MYSQL_PORT=3306
-      - MYSQL_USER=root
-      - MYSQL_PASSWORD=chenkaiwei042
-      - MYSQL_DB=kaikaio-booking-db
+      - MYSQL_HOST=${MYSQL_HOST}
+      - MYSQL_PORT=${MYSQL_PORT}
+      - MYSQL_USER=${MYSQL_USER}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?请在 .env 设置 MYSQL_PASSWORD}
+      - MYSQL_DB=${MYSQL_DB}
     restart: unless-stopped
     mem_limit: 512m
 
 # 注意：请创建 .env 文件，并设置 JWT_PUBLIC_KEY 的值
 # JWT_PUBLIC_KEY=你的RSA公钥内容（从 ./config/ssl_key/rsa_public_key.pem 复制）
+# 数据库凭据请写入 .env（参考 .env.example），不要写在本文件
