@@ -5,15 +5,23 @@ export default (app: Application): void => {
   const _jwt = middleware.jwtErr({ secret: app.config.jwt.secret });
   const _punch = middleware.punchGuard();
   const _uploadRateLimit = middleware.uploadRateLimit();
+  const _loginIpRateLimit = middleware.rateLimit({ profile: 'loginIp', keyBy: 'ip', message: '登录请求过于频繁，请稍后再试' });
+  const _loginRateLimit = middleware.rateLimit({ profile: 'login', keyBy: 'ipAndAccount', message: '登录请求过于频繁，请稍后再试' });
+  const _registerRateLimit = middleware.rateLimit({ profile: 'register', keyBy: 'ip', message: '注册请求过于频繁，请稍后再试' });
+  const _refreshRateLimit = middleware.rateLimit({ profile: 'refresh', keyBy: 'ip', message: '刷新令牌过于频繁，请稍后再试' });
+  const _publicAuthRateLimit = middleware.rateLimit({ profile: 'publicAuth', keyBy: 'ip' });
+  const _uploadIpRateLimit = middleware.rateLimit({ profile: 'uploadIp', keyBy: 'ip', message: '上传过于频繁，请稍后再试' });
+  const _punchRateLimit = middleware.rateLimit({ profile: 'punch', keyBy: 'ip', message: 'Punch 请求过于频繁，请稍后再试' });
+  const _punchControlRateLimit = middleware.rateLimit({ profile: 'punchControl', keyBy: 'ip', message: 'Punch 控制操作过于频繁，请稍后再试' });
 
   // 初始化 Swagger API 文档
   require('./middleware/swagger').default(app);
-  router.post('/api/user/login', controller.user.login);
-  router.post('/api/user/register', controller.user.register); // 注册
+  router.post('/api/user/login', _loginIpRateLimit, _loginRateLimit, controller.user.login);
+  router.post('/api/user/register', _registerRateLimit, controller.user.register); // 注册
   router.get('/api/user/get_userinfo', _jwt, controller.user.getUserInfo); // 获取用户信息
   router.post('/api/user/edit_userinfo', _jwt, controller.user.editUserInfo); // 修改用户个性签名、头像、用户名称
   router.post('/api/user/modify_pass', _jwt, controller.user.modifyPass); // 修改用户密码
-  router.post('/api/user/upload/avatar', _jwt, _uploadRateLimit, controller.user.uploadAvatar); // 上传用户头像
+  router.post('/api/user/upload/avatar', _jwt, _uploadIpRateLimit, _uploadRateLimit, controller.user.uploadAvatar); // 上传用户头像
   router.get('/api/type/list', _jwt, controller.type.list); // 获取消费类型列表
   router.get('/api/type/detail', _jwt, controller.type.detail); // 获取单个类型详情
   router.post('/api/type/add', _jwt, controller.type.add); // 添加消费类型
@@ -61,19 +69,19 @@ export default (app: Application): void => {
   router.post('/api/note/update', _jwt, controller.note.update); // 更新笔记
 
   // Upload 路由
-  router.post('/api/upload/upload', _jwt, _uploadRateLimit, controller.upload.upload); // 上传文件（私有存储）
+  router.post('/api/upload/upload', _jwt, _uploadIpRateLimit, _uploadRateLimit, controller.upload.upload); // 上传文件（私有存储）
   router.get('/api/upload/file/:userKey/:day/:filename', _jwt, controller.upload.download); // 下载本人私有文件
 
-  router.post('/api/user/verify', controller.user.verify); // 验证token
-  router.get('/api/user/public_key', controller.user.getPublicKey); // 获取公钥
-  router.post('/api/user/refresh', controller.user.refresh); // 刷新Token
-  router.post('/api/user/logout', controller.user.logout); // 用户登出
+  router.post('/api/user/verify', _publicAuthRateLimit, controller.user.verify); // 验证token
+  router.get('/api/user/public_key', _publicAuthRateLimit, controller.user.getPublicKey); // 获取公钥
+  router.post('/api/user/refresh', _refreshRateLimit, controller.user.refresh); // 刷新Token
+  router.post('/api/user/logout', _publicAuthRateLimit, controller.user.logout); // 用户登出
 
   // ZeroTier Punch
-  router.get('/punch-local-network', controller.punch.index);
-  router.get('/api/nodes', _punch, controller.punch.nodes);
-  router.post('/api/punch/start', _punch, controller.punch.start);
-  router.post('/api/punch/stop', _punch, controller.punch.stop);
-  router.get('/api/punch/status', _punch, controller.punch.status);
-  router.get('/api/punch/ws-ticket', _punch, controller.punch.wsTicket);
+  router.get('/punch-local-network', _punchRateLimit, controller.punch.index);
+  router.get('/api/nodes', _punchRateLimit, _punch, controller.punch.nodes);
+  router.post('/api/punch/start', _punchControlRateLimit, _punch, controller.punch.start);
+  router.post('/api/punch/stop', _punchControlRateLimit, _punch, controller.punch.stop);
+  router.get('/api/punch/status', _punchRateLimit, _punch, controller.punch.status);
+  router.get('/api/punch/ws-ticket', _punchRateLimit, _punch, controller.punch.wsTicket);
 };

@@ -17,3 +17,8 @@ exports.jwt = {
 };
 
 exports.middleware = [];
+
+// 默认关闭路由级限流，避免存量用例共享回环 IP 相互影响；限流用例会显式开启并覆盖阈值
+exports.rateLimit = {
+  enable: false,
+};

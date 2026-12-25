@@ -41,12 +41,53 @@ module.exports = appInfo => {
     throw new Error('[config] 缺少环境变量 EGG_KEYS，请在 .env 或环境变量中设置随机字符串（≥32 位）');
   }
 
+  const positiveNumber = (value, fallback) => {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? num : fallback;
+  };
+  const nonNegativeNumber = (value, fallback) => {
+    if (value === undefined || value === '') return fallback;
+    const num = Number(value);
+    return Number.isFinite(num) && num >= 0 ? num : fallback;
+  };
+  const rateLimitProfile = (prefix, windowMs, max, extra = {}) => ({
+    windowMs: positiveNumber(process.env[`RATE_LIMIT_${prefix}_WINDOW_MS`], windowMs),
+    max: positiveNumber(process.env[`RATE_LIMIT_${prefix}_MAX`], max),
+    ...extra,
+  });
+
   // add your middleware config here
   config.middleware = [ 'apiLogger' ];
 
+  // 访问日志默认 10% 采样 + 内存队列批量写库，并排除高频只读/静态路径
   config.apiLogger = {
-    excludePaths: [ '/', '/health', '/favicon.ico' ],
-    sampleRate: 1,
+    excludePaths: [
+      '/', '/health', '/favicon.ico', '/swagger.json',
+      '/api/user/public_key', '/api/user/get_userinfo',
+      '/api/bill/list', '/api/bill/data', '/api/type/list',
+      '/api/punch/status', '/api/nodes',
+    ],
+    excludePrefixes: [ '/public/', '/api-docs' ],
+    sampleRate: nonNegativeNumber(process.env.API_LOG_SAMPLE_RATE, 0.1),
+    batchSize: positiveNumber(process.env.API_LOG_BATCH_SIZE, 50),
+    flushIntervalMs: positiveNumber(process.env.API_LOG_FLUSH_INTERVAL_MS, 5000),
+    maxQueueSize: positiveNumber(process.env.API_LOG_MAX_QUEUE_SIZE, 1000),
+  };
+
+  // 公共接口分维度限流；登录按 IP+账号 计数并在连续失败后指数退避锁定
+  config.rateLimit = {
+    loginIp: rateLimitProfile('LOGIN_IP', 60 * 1000, 50),
+    login: rateLimitProfile('LOGIN', 60 * 1000, 10, {
+      maxFailures: positiveNumber(process.env.LOGIN_MAX_FAILURES, 5),
+      backoffBaseMs: positiveNumber(process.env.LOGIN_BACKOFF_BASE_MS, 30 * 1000),
+      backoffMaxMs: positiveNumber(process.env.LOGIN_BACKOFF_MAX_MS, 15 * 60 * 1000),
+    }),
+    register: rateLimitProfile('REGISTER', 10 * 60 * 1000, 10),
+    refresh: rateLimitProfile('REFRESH', 60 * 1000, 30),
+    publicAuth: rateLimitProfile('PUBLIC_AUTH', 60 * 1000, 120),
+    uploadIp: rateLimitProfile('UPLOAD_IP', 60 * 1000, 30),
+    punch: rateLimitProfile('PUNCH', 60 * 1000, 60),
+    punchControl: rateLimitProfile('PUNCH_CONTROL', 60 * 1000, 10),
   };
 
   // Punch 内网探测工具鉴权：PUNCH_TOKEN 为共享密钥（≥32 位随机，经环境变量注入）。
@@ -70,11 +111,6 @@ module.exports = appInfo => {
     mode: 'file',
     fileSize: '25mb',
     whitelist: [ '.csv', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp3' ],
-  };
-
-  const positiveNumber = (value, fallback) => {
-    const num = Number(value);
-    return Number.isFinite(num) && num > 0 ? num : fallback;
   };
 
   // 上传安全：真实内容校验 + 随机文件名在 utils/upload.ts 强制执行
