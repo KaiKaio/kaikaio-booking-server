@@ -75,7 +75,7 @@ export default class BillService extends Service {
     // 构建主查询 SQL（LEFT JOIN type 取当前分类名，快照 type_name 仅作兜底）
     const mainWhereConditions = whereConditions.map(condition => `b.${condition}`);
     let sql = `
-      SELECT b.id, b.pay_type, b.amount, b.date, b.type_id,
+      SELECT b.id, b.pay_type, b.amount, DATE_FORMAT(b.date, '%Y-%m-%d %H:%i:%s') AS date, b.type_id,
              COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name, b.remark
       FROM bill b
       LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
@@ -132,7 +132,7 @@ export default class BillService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      let sql = 'SELECT MIN(date) as EarliestDate FROM bill WHERE user_id = ?';
+      let sql = "SELECT DATE_FORMAT(MIN(date), '%Y-%m-%d') as EarliestDate FROM bill WHERE user_id = ?";
       const params: (string | number)[] = [ user_id ];
 
       if (type_id) {

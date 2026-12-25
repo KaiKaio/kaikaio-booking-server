@@ -100,7 +100,24 @@ describe('test/app/controller/bill.test.ts', () => {
 
       it('should add bill successfully', async () => {
         const token = createToken(1);
-        mock(app, 'mysql', { query: async () => ({ affectedRows: 1 }) });
+        let insertedRow: any;
+        mock(app, 'mysql', {
+          query: async () => undefined,
+          insert: async (_table: string, row: any) => {
+            insertedRow = row;
+            return { affectedRows: 1, insertId: 1 };
+          },
+          get: async () => ({
+            id: 1,
+            user_id: 1,
+            amount: 100,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: insertedRow.date,
+            remark: '午餐',
+          }),
+        });
         const res = await app.httpRequest()
           .post('/api/bill/add')
           .set('Authorization', token)
@@ -115,6 +132,8 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.msg === '请求成功');
+        assert.strictEqual(insertedRow.date, '2026-03-18 12:00:00');
+        assert.strictEqual(res.body.data.date, '2026-03-18 12:00:00');
       });
 
       it('should return existing bill on duplicate client_local_id submission', async () => {
@@ -160,6 +179,182 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.data.id === 5);
         assert(res.body.data.client_local_id === 'local-dup');
         assert.strictEqual(insertCalled, 0);
+      });
+    });
+
+    describe('date & timezone consistency (issue #20)', () => {
+      const setupAddMock = (inserted: any[]) => {
+        mock(app, 'mysql', {
+          query: async () => [],
+          insert: async (_table: string, row: any) => {
+            inserted.push(row);
+            return { affectedRows: 1, insertId: inserted.length };
+          },
+          get: async (_table: string, where: any) => ({
+            ...inserted[Number(where.id) - 1],
+            id: Number(where.id),
+          }),
+        });
+      };
+
+      it('should keep calendar day for UTC-5 and UTC+10 legacy and local-noon timestamps', async () => {
+        const token = createToken(1);
+        const inserted: any[] = [];
+        setupAddMock(inserted);
+
+        const cases = [
+          { date: new Date('2026-09-01').getTime(), timezone: 'America/New_York', expected: '2026-09-01' },
+          { date: new Date('2026-09-01').getTime(), timezone: 'Australia/Sydney', expected: '2026-09-01' },
+          // 纽约 09-01 正午在 UTC 是 09-01 16:00、上海已是 09-02 00:00，旧逻辑会错记到 09-02
+          { date: new Date('2026-09-01T16:00:00.000Z').getTime(), timezone: 'America/New_York', expected: '2026-09-01' },
+          // 悉尼 09-01 正午在 UTC 是 09-01 02:00（纽约仍是 08-31 晚）
+          { date: new Date('2026-09-01T02:00:00.000Z').getTime(), timezone: 'Australia/Sydney', expected: '2026-09-01' },
+          { date: new Date('2026-09-01T02:00:00.000Z').getTime(), timezone: 'America/New_York', expected: '2026-08-31' },
+        ];
+
+        for (const item of cases) {
+          const res = await app.httpRequest()
+            .post('/api/bill/add')
+            .set('Authorization', token)
+            .send({
+              amount: 88,
+              type_id: 1,
+              type_name: '餐饮',
+              pay_type: 1,
+              date: item.date,
+              timezone: item.timezone,
+              remark: '跨时区测试',
+            });
+          assert.strictEqual(res.body.code, 200);
+          assert.strictEqual(res.body.data.date, `${item.expected} 12:00:00`);
+        }
+
+        assert.deepStrictEqual(inserted.map(row => row.date), cases.map(item => `${item.expected} 12:00:00`));
+      });
+
+      it('should align recurring bill date with dueDate for UTC-5 user', async () => {
+        const token = createToken(1);
+        const inserted: any[] = [];
+        setupAddMock(inserted);
+
+        const res = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({
+            amount: 2000,
+            type_id: 1,
+            type_name: '房租',
+            pay_type: 1,
+            date: new Date('2026-09-01').getTime(),
+            timezone: 'America/New_York',
+            remark: '[周期]房租|cfg:cfg-rent|due:2026-09-01',
+          });
+
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(inserted[0].recurring_due_date, '2026-09-01');
+        assert.strictEqual(inserted[0].date, '2026-09-01 12:00:00');
+        assert.strictEqual(res.body.data.date, '2026-09-01 12:00:00');
+      });
+
+      it('should normalize batchAdd dates with body timezone for UTC-5 and UTC+10', async () => {
+        const token = createToken(1);
+        let insertedRows: any[] = [];
+        mock(app, 'mysql', {
+          query: async () => undefined,
+          insert: async (_table: string, rows: any[]) => {
+            insertedRows = rows;
+            return { affectedRows: rows.length };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/batchAdd')
+          .set('Authorization', token)
+          .send({
+            timezone: 'America/New_York',
+            list: [
+              { amount: 10, type_id: 1, type_name: '餐饮', pay_type: 1, date: '2026-09-01' },
+              { amount: 20, type_id: 2, type_name: '交通', pay_type: 1, date: new Date('2026-09-01').getTime() },
+            ],
+          });
+
+        assert.strictEqual(res.body.code, 200);
+        assert.deepStrictEqual(insertedRows.map(row => row.date), [ '2026-09-01 12:00:00', '2026-09-01 12:00:00' ]);
+      });
+
+      it('should reject invalid date or timezone without writing database', async () => {
+        const token = createToken(1);
+        let insertCount = 0;
+        let updateCount = 0;
+        mock(app, 'mysql', {
+          insert: async () => {
+            insertCount++;
+            return { affectedRows: 1, insertId: 1 };
+          },
+          update: async () => {
+            updateCount++;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const invalidDateRes = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({ amount: 10, type_id: 1, type_name: '餐饮', pay_type: 1, date: '2026-02-30' });
+        assert.strictEqual(invalidDateRes.body.code, 400);
+
+        const invalidTzRes = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({ amount: 10, type_id: 1, type_name: '餐饮', pay_type: 1, date: '2026-09-01', timezone: 'Bad/Zone' });
+        assert.strictEqual(invalidTzRes.body.code, 400);
+
+        const invalidUpdateRes = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({ id: 1, amount: 10, type_id: 1, type_name: '餐饮', pay_type: 1, date: 'invalid-date' });
+        assert.strictEqual(invalidUpdateRes.body.code, 400);
+
+        assert.strictEqual(insertCount, 0);
+        assert.strictEqual(updateCount, 0);
+      });
+
+      it('should return non-UTC wall-clock date strings in list and update responses', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('SELECT COUNT(*)')) return [{ 'COUNT(*)': 1 }];
+            if (sql.includes('SUM(amount)') && sql.includes('pay_type = ?')) {
+              return [{ 'SUM(amount)': 0 }];
+            }
+            return [{ id: 1, pay_type: '1', amount: 50, date: new Date(2026, 7, 1, 12, 0, 0), type_id: '1', type_name: '餐饮' }];
+          },
+          update: async () => ({ affectedRows: 1 }),
+          get: async () => ({ id: 1, date: new Date(2026, 7, 1, 12, 0, 0) }),
+        });
+
+        const listRes = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query({ start: '2026-08-01', end: '2026-08-31', page: 1, page_size: 10 });
+        assert.strictEqual(listRes.body.code, 200);
+        assert.strictEqual(listRes.body.data.list[0].date, '2026-08-01');
+        assert.strictEqual(listRes.body.data.list[0].bills[0].date, '2026-08-01 12:00:00');
+
+        const updateRes = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({
+            id: 1,
+            amount: 50,
+            type_id: 1,
+            type_name: '餐饮',
+            pay_type: 1,
+            date: new Date('2026-08-01').getTime(),
+            timezone: 'America/New_York',
+          });
+        assert.strictEqual(updateRes.body.code, 200);
+        assert.strictEqual(updateRes.body.data.date, '2026-08-01 12:00:00');
       });
     });
 

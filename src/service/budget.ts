@@ -1,5 +1,11 @@
 import { Service } from 'egg';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import timezone from 'dayjs/plugin/timezone';
 import { MysqlResult } from '../types';
+
+dayjs.extend(utc);
+dayjs.extend(timezone);
 
 // 预算金额上限
 export const MAX_BUDGET_AMOUNT = 100000000;
@@ -152,29 +158,35 @@ export default class BudgetService extends Service {
     }
   }
 
-  // 统计当月支出：总维度 + 分类维度（pay_type = 1）
-  async getMonthExpense(user_id: string | number, month: string): Promise<{
+  // 统计当月支出：总维度 + 分类维度（pay_type = 1），月份边界按传入 IANA 时区计算
+  async getMonthExpense(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<{
     total: number;
     byCategory: Record<number, number>;
   } | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
+      // 月初（含）到下月初（不含）边界：使用左闭右开区间替代 DATE_FORMAT，便于走 date 索引
+      const monthStart = dayjs.tz(`${month}-01`, timezoneStr).startOf('month');
+      const startStr = monthStart.format('YYYY-MM-DD HH:mm:ss');
+      const endStr = monthStart.add(1, 'month').startOf('month').format('YYYY-MM-DD HH:mm:ss');
+      const rangeParams = [ user_id, startStr, endStr ];
+
       const totalSql = `
         SELECT COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND pay_type = 1 AND DATE_FORMAT(date, '%Y-%m') = ?
+        WHERE user_id = ? AND pay_type = 1 AND date >= ? AND date < ?
       `;
-      const totalRows = await app.mysql.query(totalSql, [ user_id, month ]);
+      const totalRows = await app.mysql.query(totalSql, rangeParams);
       const total = Number(totalRows[0].total) || 0;
 
       const categorySql = `
         SELECT type_id, COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND pay_type = 1 AND DATE_FORMAT(date, '%Y-%m') = ?
+        WHERE user_id = ? AND pay_type = 1 AND date >= ? AND date < ?
         GROUP BY type_id
       `;
-      const categoryRows = await app.mysql.query(categorySql, [ user_id, month ]);
+      const categoryRows = await app.mysql.query(categorySql, rangeParams);
       const byCategory: Record<number, number> = {};
       categoryRows.forEach((row: any) => {
         byCategory[Number(row.type_id)] = Number(row.total) || 0;
@@ -187,10 +199,10 @@ export default class BudgetService extends Service {
   }
 
   // 月度预算进度
-  async progress(user_id: string | number, month: string): Promise<any | null> {
+  async progress(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<any | null> {
     const config = await this.list(user_id);
     if (!config) return null;
-    const expense = await this.getMonthExpense(user_id, month);
+    const expense = await this.getMonthExpense(user_id, month, timezoneStr);
     if (!expense) return null;
 
     const round4 = (num: number) => Math.round(num * 10000) / 10000;

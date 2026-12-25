@@ -3,6 +3,7 @@ import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
 import { ApiResponse } from '../types';
 import { MAX_BUDGET_AMOUNT } from '../service/budget';
+import { isValidTimeZone } from '../utils/billDate';
 
 dayjs.extend(customParseFormat);
 
@@ -322,7 +323,7 @@ export default class BudgetController extends Controller {
 
     if (
       !month || !/^\d{4}-\d{2}$/.test(month) || !dayjs(month, 'YYYY-MM', true).isValid()
-      || !timezoneStr
+      || !isValidTimeZone(timezoneStr)
     ) {
       ctx.body = {
         code: 400,
@@ -346,7 +347,7 @@ export default class BudgetController extends Controller {
         return;
       }
 
-      const result = await ctx.service.budget.progress(user_id, month);
+      const result = await ctx.service.budget.progress(user_id, month, timezoneStr);
       if (!result) {
         ctx.body = {
           code: 500,

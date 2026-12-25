@@ -3,11 +3,19 @@ import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
 import csvtojson from 'csvtojson';
 import { ApiResponse, Bill } from '../types';
+import { formatBillDateTime, isValidTimeZone, parseBillCalendarDate, toBillDateTime } from '../utils/billDate';
 
 dayjs.extend(customParseFormat);
 
 // 周期账单 remark 结构化标记：[周期]{name}|cfg:{配置id}|due:{账期YYYY-MM-DD}
 const RECURRING_REMARK_RE = /^\[周期\].*\|cfg:([^|]+)\|due:(\d{4}-\d{2}-\d{2})$/;
+
+const formatBillOutput = (bill: any): any => {
+  return bill ? {
+    ...bill,
+    date: formatBillDateTime(bill.date),
+  } : bill;
+};
 
 interface BillItem {
 	type_id: number;
@@ -123,12 +131,13 @@ export default class BillController extends Controller {
       const expenseReuslt = expenseTotal[0]['SUM(amount)'] || 0;
       const incomeReuslt = incomeTotal[0]['SUM(amount)'] || 0;
 
-      // 格式化
+      // 格式化：统一输出不带 Z 的本地日期时间字符串，避免非东八区客户端解析偏移一天
       const dateMap = new Map<string, any[]>();
       list.forEach((item: any) => {
-        const formatItemDate = dayjs(item.date).format('YYYY-MM-DD');
-        const itemDateList = dateMap.get(formatItemDate) || [];
-        dateMap.set(formatItemDate, [ ...itemDateList, item ]);
+        const formatItemDate = formatBillDateTime(item.date);
+        const calendarDate = formatItemDate.slice(0, 10);
+        const itemDateList = dateMap.get(calendarDate) || [];
+        dateMap.set(calendarDate, [ ...itemDateList, formatBillOutput(item) ]);
       });
 
       const _list: { bills: any[]; date: string }[] = [];
@@ -324,7 +333,10 @@ export default class BillController extends Controller {
    *                 description: '1: 支出, 2: 收入'
    *               date:
    *                 type: string
-   *                 description: 日期
+   *                 description: 日期（推荐 YYYY-MM-DD；兼容 UTC 零点或本地正午毫秒时间戳）
+   *               timezone:
+   *                 type: string
+   *                 description: IANA 时区名（可选，用于按用户时区解释时间戳）
    *               remark:
    *                 type: string
    *                 description: 备注
@@ -338,17 +350,19 @@ export default class BillController extends Controller {
    */
   async add(): Promise<void> {
     const { ctx, app } = this;
-    const { amount, type_id, type_name, pay_type, remark = '', date, client_local_id = '' } = ctx.request.body as {
+    const { amount, type_id, type_name, pay_type, remark = '', date, client_local_id = '', timezone: bodyTimezone = '' } = ctx.request.body as {
 			amount: number;
 			type_id: number;
 			type_name: string;
 			pay_type: number;
 			remark?: string;
-			date: string;
+			date: string | number;
 			client_local_id?: string;
+			timezone?: string;
 		};
+    const timezoneStr = String(bodyTimezone || ctx.query.timezone || '');
 
-    if (!amount || !type_id || !type_name || !pay_type || !date) {
+    if (!amount || !type_id || !type_name || !pay_type || !date || (timezoneStr && !isValidTimeZone(timezoneStr))) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -382,7 +396,7 @@ export default class BillController extends Controller {
             code: 200,
             msg: '请求成功',
             data: {
-              ...existing,
+              ...formatBillOutput(existing),
               client_local_id,
             },
           } as ApiResponse;
@@ -390,11 +404,23 @@ export default class BillController extends Controller {
         }
       }
 
+      // 周期账单优先以 remark 中明确的 due 账期为准，避免时间戳在时区换算后偏离账期
+      const dueCalendarDate = recurringMatch ? parseBillCalendarDate(recurringMatch[2], timezoneStr) : null;
+      const calendarDate = dueCalendarDate || parseBillCalendarDate(date, timezoneStr);
+      if (!calendarDate) {
+        ctx.body = {
+          code: 400,
+          msg: '日期格式错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
       const result = await ctx.service.bill.add({
         amount,
         type_id,
         type_name,
-        date: dayjs(date).format('YYYY-MM-DD HH:mm:ss'),
+        date: toBillDateTime(calendarDate),
         pay_type,
         remark,
         user_id,
@@ -414,7 +440,7 @@ export default class BillController extends Controller {
         code: 200,
         msg: '请求成功',
         data: {
-          ...result,
+          ...formatBillOutput(result),
           client_local_id,
         },
       } as ApiResponse;
@@ -493,16 +519,20 @@ export default class BillController extends Controller {
       if (!decode) return;
       const user_id = decode.userid;
 
+      const bodyTimezone = !Array.isArray(list) && list && typeof list.timezone === 'string' ? list.timezone : '';
+      const queryTimezone = String(ctx.query.timezone || '');
       const params = bills.map((item: any) => {
         const { amount, type_id, type_name, pay_type, remark = '', date } = item;
-        if (!amount || !type_id || !type_name || !pay_type || !date) {
+        const timezoneStr = String(item.timezone || bodyTimezone || queryTimezone || '');
+        const calendarDate = timezoneStr && !isValidTimeZone(timezoneStr) ? null : parseBillCalendarDate(date, timezoneStr);
+        if (!amount || !type_id || !type_name || !pay_type || !calendarDate) {
           throw new Error('参数错误');
         }
         return {
           amount,
           type_id,
           type_name,
-          date: dayjs(date).format('YYYY-MM-DD HH:mm:ss'),
+          date: toBillDateTime(calendarDate),
           pay_type,
           remark,
           user_id,
@@ -597,7 +627,7 @@ export default class BillController extends Controller {
       ctx.body = {
         code: 200,
         msg: '请求成功',
-        data: detail,
+        data: formatBillOutput(detail),
       };
     } catch (error) {
       ctx.body = {
@@ -655,18 +685,20 @@ export default class BillController extends Controller {
    */
   async update(): Promise<void> {
     const { ctx, app } = this;
-    const { id, amount, type_id, type_name, date, pay_type, remark = '', client_local_id = '' } = ctx.request.body as {
+    const { id, amount, type_id, type_name, date, pay_type, remark = '', client_local_id = '', timezone: bodyTimezone = '' } = ctx.request.body as {
 			id: number;
 			amount: number;
 			type_id: number;
 			type_name: string;
-			date: string;
+			date: string | number;
 			pay_type: number;
 			remark?: string;
 			client_local_id?: string;
+			timezone?: string;
 		};
+    const timezoneStr = String(bodyTimezone || ctx.query.timezone || '');
 
-    if (!amount || !type_id || !type_name || !date || !pay_type) {
+    if (!amount || !type_id || !type_name || !date || !pay_type || (timezoneStr && !isValidTimeZone(timezoneStr))) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -680,12 +712,21 @@ export default class BillController extends Controller {
       const decode = await app.jwt.verify(token, app.config.jwt.secret);
       if (!decode) return;
       const user_id = decode.userid;
+      const calendarDate = parseBillCalendarDate(date, timezoneStr);
+      if (!calendarDate) {
+        ctx.body = {
+          code: 400,
+          msg: '日期格式错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
       const result = await ctx.service.bill.update({
         id,
         amount,
         type_id,
         type_name,
-        date: dayjs(date).format('YYYY-MM-DD HH:mm:ss'),
+        date: toBillDateTime(calendarDate),
         pay_type,
         remark,
         user_id,
@@ -702,7 +743,7 @@ export default class BillController extends Controller {
         code: 200,
         msg: '请求成功',
         data: {
-          ...result,
+          ...formatBillOutput(result),
           client_local_id,
         },
       } as ApiResponse;
