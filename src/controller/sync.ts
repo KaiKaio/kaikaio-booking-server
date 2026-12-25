@@ -10,7 +10,7 @@ export default class SyncController extends Controller {
    * /api/sync/pull:
    *   post:
    *     summary: 增量拉取配置
-   *     description: 返回 updatedAt > since 的全部配置（含软删记录），serverTime 供下次 pull 作为 since
+   *     description: 返回 rev > since 的全部配置（含软删记录）；data.cursor 为服务端单调游标，下次 pull 的 since 应传上次响应的 cursor（serverTime 已废弃，仅为兼容保留）
    *     tags: [Sync]
    *     security:
    *       - BearerAuth: []
@@ -29,7 +29,7 @@ export default class SyncController extends Controller {
    *                 description: 缺省拉取全部类型
    *               since:
    *                 type: number
-   *                 description: 增量起点毫秒时间戳，缺省/0 表示全量
+   *                 description: 服务端单调游标（上次 pull 响应的 data.cursor），缺省/0 表示全量
    *     responses:
    *       200:
    *         description: 拉取成功
@@ -102,7 +102,7 @@ export default class SyncController extends Controller {
    * /api/sync/push:
    *   post:
    *     summary: 批量推送配置
-   *     description: 单次最多 100 条；冲突按 updatedAt 最后写入优先（LWW）
+   *     description: 单次最多 100 条；冲突按 updatedAt 最后写入优先（LWW）；响应 data.cursor 为服务端单调游标，供下次 pull 作为 since（serverTime 已废弃，仅为兼容保留）
    *     tags: [Sync]
    *     security:
    *       - BearerAuth: []
