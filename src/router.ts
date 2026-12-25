@@ -80,6 +80,9 @@ export default (app: Application): void => {
   router.get('/api/user/public_key', _publicAuthRateLimit, controller.user.getPublicKey); // 获取公钥
   router.post('/api/user/refresh', _refreshRateLimit, controller.user.refresh); // 刷新Token
   router.post('/api/user/logout', _publicAuthRateLimit, controller.user.logout); // 用户登出
+  router.get('/api/user/sessions', _jwt, controller.user.sessions); // 获取当前有效登录设备列表
+  router.post('/api/user/sessions/revoke', _jwt, controller.user.revokeSession); // 撤销指定设备会话
+  router.post('/api/user/logout/all', _jwt, controller.user.logoutAll); // 全端下线
 
   // ZeroTier Punch
   router.get('/punch-local-network', _punchRateLimit, controller.punch.index);

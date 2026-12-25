@@ -10,6 +10,18 @@ export default function jwtErr(options: { secret: string } & VerifyAccessTokenOp
           issuer: options.issuer,
           audience: options.audience,
         });
+        const decodedAny = decoded as any;
+        const userId = decodedAny.userid || decodedAny.id;
+        const active = await ctx.service.session.isActive(userId, decoded, token as string);
+        if (!active) {
+          if (ctx.request.files?.length) await ctx.cleanupRequestFiles();
+          ctx.status = 401;
+          ctx.body = {
+            code: 401,
+            msg: '登录已失效，请重新登录',
+          };
+          return;
+        }
         ctx.state.user = decoded;
         await next();
       } catch (error) {

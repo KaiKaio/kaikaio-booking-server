@@ -406,6 +406,197 @@ describe('test/app/controller/user.test.ts', () => {
       });
     });
 
+    // 测试会话与登出 (#34)
+    describe('sessions()', () => {
+      it('should return 200 with session list and without token_hash', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 'u-1', username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('SELECT revoked FROM user_session WHERE token_hash = ?')) return [];
+            if (sql.includes('FROM user_session WHERE user_id = ? AND revoked = 0')) {
+              return [
+                {
+                  id: 11,
+                  jti: 'jti-1',
+                  device: 'ios',
+                  ip: '10.0.0.2',
+                  expires_at: '2026-12-26 00:00:00',
+                  created_at: '2026-12-25 00:00:00',
+                  revoked: 0,
+                  token_hash: 'should-not-expose',
+                },
+              ];
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .get('/api/user/sessions')
+          .set('Authorization', token);
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.msg === 'success');
+        assert(Array.isArray(res.body.data.sessions));
+        assert(res.body.data.sessions.length === 1);
+        assert(res.body.data.sessions[0].id === 11);
+        assert(res.body.data.sessions[0].device === 'ios');
+        assert(res.body.data.sessions[0].ip === '10.0.0.2');
+        assert(res.body.data.sessions[0].jti === 'jti-1');
+        assert(res.body.data.sessions[0].token_hash === undefined);
+      });
+    });
+
+    describe('revokeSession()', () => {
+      const createToken = () => app.jwt.sign(
+        { id: 1, userid: 'u-1', username: 'test' },
+        app.config.jwt.secret,
+        { expiresIn: '1h' }
+      );
+
+      it('should return 404 when session not found', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('SELECT revoked FROM user_session WHERE token_hash = ?')) return [];
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE id = ? AND user_id = ?')) {
+              return { affectedRows: 0 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/sessions/revoke')
+          .set('Authorization', createToken())
+          .send({ id: 999 });
+
+        assert(res.status === 404);
+        assert(res.body.code === 404);
+        assert(res.body.msg === '会话不存在');
+      });
+
+      it('should return 200 when session revoked', async () => {
+        let updatedId: any = null;
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('SELECT revoked FROM user_session WHERE token_hash = ?')) return [];
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE id = ? AND user_id = ?')) {
+              updatedId = params[0];
+              assert(params[1] === 'u-1');
+              return { affectedRows: 1 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/sessions/revoke')
+          .set('Authorization', createToken())
+          .send({ id: 7 });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert.strictEqual(updatedId, 7);
+      });
+    });
+
+    describe('logoutAll()', () => {
+      it('should revoke all sessions and return 200', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 'u-1', username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let remoteCalled = false;
+        mock(app, 'curl', async () => {
+          remoteCalled = true;
+          return { status: 200, data: { code: 200 } };
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('SELECT revoked FROM user_session WHERE token_hash = ?')) return [];
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE user_id = ? AND revoked = 0')) {
+              assert.deepStrictEqual(params, [ 'u-1' ]);
+              return { affectedRows: 3 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/logout/all')
+          .set('Authorization', token)
+          .send({});
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.msg === '已全部下线');
+        assert(res.body.data.revoked === 3);
+        assert(remoteCalled === true);
+      });
+    });
+
+    describe('logout() local revoke', () => {
+      it('should revoke local session by authorization token', async () => {
+        let revokedParams: any[] | null = null;
+        mock(app, 'curl', async () => ({
+          status: 200,
+          data: { code: 200, msg: '登出成功' },
+        }));
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE token_hash = ?')) {
+              revokedParams = params;
+              return { affectedRows: 1 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/logout')
+          .set('Authorization', 'local-logout-token')
+          .send({});
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(revokedParams);
+        assert.strictEqual(revokedParams!.length, 1);
+        assert.strictEqual(revokedParams![0].length, 64);
+      });
+
+      it('should still revoke local session when remote logout fails', async () => {
+        let revoked = false;
+        mock(app, 'curl', async () => {
+          throw new Error('connect ECONNREFUSED');
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE token_hash = ?')) {
+              revoked = true;
+              return { affectedRows: 1 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/logout')
+          .set('Authorization', 'local-logout-token')
+          .send({});
+
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(revoked === true);
+      });
+    });
+
     // 测试 refresh - 刷新 Token
     describe('refresh()', () => {
       it('should pass through body when upstream returns 200', async () => {

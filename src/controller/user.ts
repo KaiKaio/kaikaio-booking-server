@@ -183,6 +183,7 @@ export default class UserController extends Controller {
       const remoteResponse = await app.curl<{
         code: number;
         msg?: string;
+        token?: string;
         accessToken?: string;
         refreshToken?: string;
       }>(`${remoteServiceUrl}/api/user/login`, {
@@ -192,6 +193,22 @@ export default class UserController extends Controller {
         dataType: 'json',
         timeout: 10000,
       });
+
+      const data: any = remoteResponse.data;
+      if (data && data.code === 200) {
+        const token = data.token || data.accessToken;
+        if (token) {
+          try {
+            await ctx.service.session.register(
+              token,
+              (ctx.get('user-agent') || '').slice(0, 128),
+              ctx.ip
+            );
+          } catch (error: any) {
+            console.log(error, '=> login session register error');
+          }
+        }
+      }
 
       ctx.body = remoteResponse.data;
     } catch (error: any) {
@@ -730,7 +747,246 @@ export default class UserController extends Controller {
         msg: '无法连接到远程用户服务',
         data: null,
       } as ApiResponse;
+    } finally {
+      // 无论远程成功与否都撤销本地会话，登出语义以本地为准
+      try {
+        const token = ctx.request.header.authorization as string;
+        await ctx.service.session.revokeByToken(token);
+      } catch (error: any) {
+        console.log(error, '=> logout local revoke error');
+      }
     }
+  }
+
+  /**
+   * @swagger
+   * /api/user/sessions:
+   *   get:
+   *     summary: 获取当前有效登录设备列表
+   *     tags: [User]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: 成功获取设备列表
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 code:
+   *                   type: integer
+   *                   example: 200
+   *                 msg:
+   *                   type: string
+   *                   example: success
+   *                 data:
+   *                   type: object
+   *                   properties:
+   *                     sessions:
+   *                       type: array
+   *                       items:
+   *                         type: object
+   *                         properties:
+   *                           id:
+   *                             type: integer
+   *                           jti:
+   *                             type: string
+   *                             nullable: true
+   *                           device:
+   *                             type: string
+   *                             nullable: true
+   *                           ip:
+   *                             type: string
+   *                             nullable: true
+   *                           expires_at:
+   *                             type: string
+   *                           created_at:
+   *                             type: string
+   *                           revoked:
+   *                             type: integer
+   *       401:
+   *         description: 未登录或 token 已失效
+   */
+  async sessions(): Promise<void> {
+    const { ctx } = this;
+    try {
+      const userId = ctx.state.user.userid || ctx.state.user.id;
+      if (!userId) {
+        ctx.body = {
+          code: 500,
+          msg: '用户不存在',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const rows = await ctx.service.session.listActive(userId);
+      const sessions = rows.map((row: any) => ({
+        id: row.id,
+        jti: row.jti,
+        device: row.device,
+        ip: row.ip,
+        expires_at: row.expires_at,
+        created_at: row.created_at,
+        revoked: row.revoked,
+      }));
+
+      ctx.body = {
+        code: 200,
+        msg: 'success',
+        data: {
+          sessions,
+        },
+      };
+    } catch (error: any) {
+      console.log(error, '=> sessions error');
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/user/sessions/revoke:
+   *   post:
+   *     summary: 撤销指定设备会话
+   *     tags: [User]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - id
+   *             properties:
+   *               id:
+   *                 type: integer
+   *                 description: 会话ID
+   *     responses:
+   *       200:
+   *         description: 撤销成功
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 code:
+   *                   type: integer
+   *                   example: 200
+   *       400:
+   *         description: 会话ID不合法
+   *       404:
+   *         description: 会话不存在
+   */
+  async revokeSession(): Promise<void> {
+    const { ctx } = this;
+    try {
+      const { id } = ctx.request.body as { id?: any };
+      const sessionId = Number(id);
+      if (!id || !Number.isInteger(sessionId) || sessionId <= 0) {
+        ctx.status = 400;
+        ctx.body = {
+          code: 400,
+          msg: '会话ID不合法',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const userId = ctx.state.user.userid || ctx.state.user.id;
+      if (!userId) {
+        ctx.body = {
+          code: 500,
+          msg: '用户不存在',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const affected = await ctx.service.session.revokeById(sessionId, userId);
+      if (!affected) {
+        ctx.status = 404;
+        ctx.body = {
+          code: 404,
+          msg: '会话不存在',
+        };
+        return;
+      }
+
+      ctx.body = {
+        code: 200,
+      };
+    } catch (error: any) {
+      console.log(error, '=> revokeSession error');
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/user/logout/all:
+   *   post:
+   *     summary: 全端下线
+   *     tags: [User]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: 已全部下线
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 code:
+   *                   type: integer
+   *                   example: 200
+   *                 msg:
+   *                   type: string
+   *                   example: 已全部下线
+   *                 data:
+   *                   type: object
+   *                   properties:
+   *                     revoked:
+   *                       type: integer
+   */
+  async logoutAll(): Promise<void> {
+    const { ctx, app } = this;
+
+    const userId = ctx.state.user.userid || ctx.state.user.id;
+    const revoked = userId ? await ctx.service.session.revokeAll(userId) : 0;
+
+    try {
+      const remoteServiceUrl = process.env.REMOTE_USER_SERVICE_URL || 'http://127.0.0.1:4000';
+      await app.curl(`${remoteServiceUrl}/api/user/logout`, {
+        method: 'POST',
+        contentType: 'json',
+        data: ctx.request.body,
+        dataType: 'json',
+        timeout: 10000,
+      });
+    } catch (error: any) {
+      console.log(error, '=> logoutAll remote error');
+    }
+
+    ctx.body = {
+      code: 200,
+      msg: '已全部下线',
+      data: {
+        revoked,
+      },
+    };
   }
 }
 
