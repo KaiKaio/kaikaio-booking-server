@@ -327,5 +327,68 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.code === 401);
       });
     });
+
+    // 测试 refresh - 刷新 Token
+    describe('refresh()', () => {
+      it('should pass through body when upstream returns 200', async () => {
+        mock(app, 'curl', async () => ({
+          status: 200,
+          data: { code: 200, data: { accessToken: 'x' } },
+        }));
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken: 'refresh-token' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.data.accessToken === 'x');
+      });
+
+      it('should propagate 401 status and body from upstream', async () => {
+        mock(app, 'curl', async () => ({
+          status: 401,
+          data: { code: 401, msg: 'refresh token invalid', data: null },
+        }));
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken: 'invalid-token' });
+
+        assert(res.status === 401);
+        assert(res.body.code === 401);
+        assert(res.body.msg === 'refresh token invalid');
+        assert(res.body.data === null);
+      });
+
+      it('should propagate 500 status from upstream', async () => {
+        mock(app, 'curl', async () => ({
+          status: 500,
+          data: { code: 500, msg: 'upstream error', data: null },
+        }));
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken: 'refresh-token' });
+
+        assert(res.status === 500);
+        assert(res.body.code === 500);
+      });
+
+      it('should return 502 when curl throws', async () => {
+        mock(app, 'curl', async () => {
+          throw new Error('connect ECONNREFUSED');
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken: 'refresh-token' });
+
+        assert(res.status === 502);
+        assert(res.body.code === 502);
+        assert(res.body.msg === '无法连接到远程用户服务');
+        assert(res.body.data === null);
+      });
+    });
   });
 });

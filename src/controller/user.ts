@@ -590,7 +590,7 @@ export default class UserController extends Controller {
    *                 description: 刷新令牌
    *     responses:
    *       200:
-   *         description: 刷新成功
+   *         description: 刷新成功；上游返回非 2xx 时原样传播上游状态码与 body
    *         content:
    *           application/json:
    *             schema:
@@ -607,6 +607,12 @@ export default class UserController extends Controller {
    *                       type: string
    *                     refreshToken:
    *                       type: string
+   *       502:
+   *         description: 无法连接到远程用户服务，body 为 ApiResponse，code=502
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ApiResponse'
    */
   async refresh(): Promise<void> {
     const { ctx, app } = this;
@@ -621,11 +627,24 @@ export default class UserController extends Controller {
         timeout: 10000,
       });
 
-      ctx.body = remoteResponse.data;
+      if (remoteResponse.status >= 200 && remoteResponse.status < 300) {
+        ctx.body = remoteResponse.data;
+      } else {
+        ctx.status = remoteResponse.status;
+        const remoteData = remoteResponse.data;
+        ctx.body = remoteData && typeof remoteData === 'object'
+          ? remoteData
+          : {
+            code: remoteResponse.status,
+            msg: '远程用户服务返回异常',
+            data: null,
+          };
+      }
     } catch (error: any) {
       console.log(error, '=> refresh error');
+      ctx.status = 502;
       ctx.body = {
-        code: 500,
+        code: 502,
         msg: '无法连接到远程用户服务',
         data: null,
       } as ApiResponse;
