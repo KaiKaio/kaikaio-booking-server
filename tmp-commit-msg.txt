@@ -1,7 +1,0 @@
-refactor(auth): 鉴权统一到 jwtErr 中间件，Controller 去重复验签 (#25)
-
-- router.ts 给 import/getEarliestItemDate/queyBillByMonthly 补挂 _jwt，token 失效统一返回 401，前端可触发刷新
-- 8 个 controller 共 39 处 app.jwt.verify 重复验签移除，改用 ctx.state.user.userid；user.verify() 语义即验 token，保留
-- getUserInfo 保留 userid||id 兼容旧 token；新增 3 条 401 用例
-
-验证：tsc 0 / eslint 0 / 全量 260 passing 0 failing
