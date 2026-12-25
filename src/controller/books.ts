@@ -31,7 +31,7 @@ export default class BooksController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async add(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { name = '' } = ctx.request.body as { name: string };
 
     if (!name) {
@@ -44,13 +44,7 @@ export default class BooksController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) {
-        return;
-      }
-
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -115,17 +109,10 @@ export default class BooksController extends Controller {
    *                         type: integer
    */
   async list(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-
-      if (!decode) {
-        return;
-      }
-
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,

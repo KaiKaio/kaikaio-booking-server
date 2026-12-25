@@ -84,6 +84,13 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.code === 200);
         assert(res.body.data === '2026-01-01');
       });
+
+      it('should return 401 when token is invalid', async () => {
+        const res = await app.httpRequest()
+          .get('/api/bill/getEarliestItemDate')
+          .set('Authorization', 'invalid-token');
+        assert(res.status === 401);
+      });
     });
 
     describe('add()', () => {
@@ -609,6 +616,13 @@ describe('test/app/controller/bill.test.ts', () => {
     });
 
     describe('queyBillByMonthly()', () => {
+      it('should return 401 when token is invalid', async () => {
+        const res = await app.httpRequest()
+          .get('/api/bill/queyBillByMonthly')
+          .set('Authorization', 'invalid-token');
+        assert(res.status === 401);
+      });
+
       it('should return error when params are missing', async () => {
         const token = createToken(1);
         const res = await app.httpRequest()
@@ -758,6 +772,13 @@ describe('test/app/controller/bill.test.ts', () => {
     });
 
     describe('import()', () => {
+      it('should return 401 when token is invalid', async () => {
+        const res = await app.httpRequest()
+          .post('/api/bill/import')
+          .set('Authorization', 'invalid-token');
+        assert(res.status === 401);
+      });
+
       it('should return error when no file uploaded', async () => {
         const token = createToken(1);
         const res = await app.httpRequest()

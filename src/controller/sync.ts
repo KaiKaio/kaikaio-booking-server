@@ -39,7 +39,7 @@ export default class SyncController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async pull(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { types, since } = ctx.request.body as {
       types?: string[];
       since?: number;
@@ -59,10 +59,7 @@ export default class SyncController extends Controller {
     const sinceNum = Number(since) || 0;
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -141,7 +138,7 @@ export default class SyncController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async push(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { items } = ctx.request.body as { items?: any[] };
 
     if (!Array.isArray(items) || items.length === 0 || items.length > MAX_PUSH_ITEMS) {
@@ -179,10 +176,7 @@ export default class SyncController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,

@@ -231,10 +231,9 @@ export default class UserController extends Controller {
    *         description: 未授权，token 无效或过期
    */
   async getUserInfo(): Promise<void> {
-    const { ctx, app } = this;
-    const token = ctx.request.header.authorization as string;
-    const decode = await app.jwt.verify(token, app.config.jwt.secret);
-    const userInfo = await ctx.service.user.getUserById(decode.userid || decode.id);
+    const { ctx } = this;
+    const user_id = ctx.state.user.userid || ctx.state.user.id;
+    const userInfo = await ctx.service.user.getUserById(user_id);
     ctx.body = {
       code: 200,
       msg: 'success',
@@ -280,16 +279,13 @@ export default class UserController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async editUserInfo(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { signature, avatar, username } = ctx.request.body as {
       signature?: string; avatar?: string; username?: string;
     };
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id) {
         ctx.body = {
           code: 500,
@@ -399,9 +395,9 @@ export default class UserController extends Controller {
 
     try {
       const token = ctx.request.header.authorization as string;
-      const decode = app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode?.userid) return;
-      const userInfo = await ctx.service.user.getUserById(decode.userid);
+      const user_id = ctx.state.user.userid;
+      if (!user_id) return;
+      const userInfo = await ctx.service.user.getUserById(user_id);
       if (!userInfo) {
         ctx.body = {
           code: 500,

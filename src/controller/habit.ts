@@ -44,7 +44,7 @@ export default class HabitController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async checkIn(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { dates, timezone: timezoneStr } = ctx.request.body as {
       dates: string[];
       timezone: string;
@@ -64,10 +64,7 @@ export default class HabitController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -127,7 +124,7 @@ export default class HabitController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async streak(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { timezone: timezoneStr = '' } = ctx.query as { timezone?: string };
 
     if (!timezoneStr) {
@@ -140,10 +137,7 @@ export default class HabitController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,

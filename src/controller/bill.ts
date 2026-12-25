@@ -67,7 +67,7 @@ export default class BillController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async list(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const {
       start,
       end,
@@ -84,13 +84,7 @@ export default class BillController extends Controller {
 			type_id: string;
 		};
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) {
-        return;
-      }
-
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id) {
         ctx.body = {
           code: 500,
@@ -194,19 +188,12 @@ export default class BillController extends Controller {
    *                   description: 最早日期
    */
   async getEarliestItemDate(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const {
       type_id = '',
     } = ctx.query as { type_id?: string };
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-
-      if (!decode) {
-        return;
-      }
-
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
 
       const earliestList = await ctx.service.bill.getEarliestItemDate({ user_id: String(user_id), type_id });
 
@@ -259,19 +246,12 @@ export default class BillController extends Controller {
    *                     type: string
    */
   async getMonthList(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const {
       type_id = '',
     } = ctx.query as { type_id?: string };
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-
-      if (!decode) {
-        return;
-      }
-
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
 
       const monthList = await ctx.service.bill.getMonthList({ user_id: String(user_id), type_id });
 
@@ -342,7 +322,7 @@ export default class BillController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async add(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { amount, type_id, type_name, pay_type, remark = '', date, client_local_id = '', timezone: bodyTimezone = '' } = ctx.request.body as {
 			amount: number;
 			type_id: number;
@@ -365,10 +345,7 @@ export default class BillController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -491,7 +468,7 @@ export default class BillController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async batchAdd(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const list = ctx.request.body; // Expecting an array directly or a wrapper object
 
     // Extract list if wrapped in an object like { list: [...] }
@@ -507,10 +484,7 @@ export default class BillController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
 
       const bodyTimezone = !Array.isArray(list) && list && typeof list.timezone === 'string' ? list.timezone : '';
       const queryTimezone = String(ctx.query.timezone || '');
@@ -589,13 +563,10 @@ export default class BillController extends Controller {
    *                   $ref: '#/components/schemas/Bill'
    */
   async detail(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id = '' } = ctx.query as { id?: string };
     // 获取用户 user_id
-    const token = ctx.request.header.authorization as string;
-    const decode = await app.jwt.verify(token, app.config.jwt.secret);
-    if (!decode) return;
-    const user_id = decode.userid;
+    const user_id = ctx.state.user.userid;
 
     if (!user_id && user_id !== 0) {
       ctx.body = {
@@ -677,7 +648,7 @@ export default class BillController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async update(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id, amount, type_id, type_name, date, pay_type, remark = '', client_local_id = '', timezone: bodyTimezone = '' } = ctx.request.body as {
 			id: number;
 			amount: number;
@@ -701,10 +672,7 @@ export default class BillController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       const calendarDate = parseBillCalendarDate(date, timezoneStr);
       if (!calendarDate) {
         ctx.body = {
@@ -777,7 +745,7 @@ export default class BillController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async delete(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id } = ctx.request.body as { id: number };
 
     if (!id) {
@@ -790,10 +758,7 @@ export default class BillController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -882,14 +847,10 @@ export default class BillController extends Controller {
    *                         type: object
    */
   async data(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { start = '', end = '' } = ctx.query as { start?: string; end?: string };
 
-    const token = ctx.request.header.authorization as string;
-    const decode = await app.jwt.verify(token, app.config.jwt.secret);
-    if (!decode) return;
-
-    const user_id = decode.userid;
+    const user_id = ctx.state.user.userid;
 
     if (!start || !end) {
       ctx.body = {
@@ -1006,15 +967,11 @@ export default class BillController extends Controller {
    *                     type: object
    */
   async queyBillByMonthly(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { startMonth = '', endMonth = '' } = ctx.query as { startMonth?: string; endMonth?: string };
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
 
       if (!startMonth || !endMonth) {
         ctx.body = {
@@ -1102,7 +1059,7 @@ export default class BillController extends Controller {
    *         description: 系统错误
    */
   async import(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const files = ctx.request.files;
     if (!files || files.length === 0) {
       ctx.body = {
@@ -1124,18 +1081,7 @@ export default class BillController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) {
-        ctx.body = {
-          code: 401,
-          msg: 'token无效',
-          data: null,
-        } as ApiResponse;
-        return;
-      }
-
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (user_id === undefined) {
         ctx.body = {
           code: 401,

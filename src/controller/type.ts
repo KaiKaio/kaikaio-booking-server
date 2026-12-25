@@ -33,12 +33,9 @@ export default class TypeController extends Controller {
    *                         $ref: '#/components/schemas/BillType'
    */
   async list(): Promise<void> {
-    const { ctx, app } = this;
-    // 通过 token 解析，拿到 user_id
-    const token = ctx.request.header.authorization as string;
-    const decode = await app.jwt.verify(token, app.config.jwt.secret);
-    if (!decode) return;
-    const user_id = String(decode.userid);
+    const { ctx } = this;
+    // 从鉴权中间件获取 user_id
+    const user_id = String(ctx.state.user.userid);
     const list = await ctx.service.type.list(user_id);
     ctx.body = {
       code: 200,
@@ -88,7 +85,7 @@ export default class TypeController extends Controller {
    *         description: 系统错误
    */
   async detail(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id } = ctx.query as { id?: string };
 
     if (!id) {
@@ -102,10 +99,7 @@ export default class TypeController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = String(decode.userid);
+      const user_id = String(ctx.state.user.userid);
 
       const detail = await ctx.service.type.detail(parseInt(id), user_id);
       if (!detail) {
@@ -186,7 +180,7 @@ export default class TypeController extends Controller {
    *         description: 系统错误
    */
   async add(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { name, type, icon } = ctx.request.body as { name: string; type: number; icon?: string };
 
     if (!name || !type) {
@@ -200,10 +194,7 @@ export default class TypeController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = String(decode.userid);
+      const user_id = String(ctx.state.user.userid);
 
       const params: BillType = {
         name,
@@ -285,7 +276,7 @@ export default class TypeController extends Controller {
    *         description: 系统错误
    */
   async update(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id, name, type, icon } = ctx.request.body as { id: number; name: string; type: number; icon?: string };
 
     if (!id || !name || !type) {
@@ -299,10 +290,7 @@ export default class TypeController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = String(decode.userid);
+      const user_id = String(ctx.state.user.userid);
 
       // 检查类型是否存在且属于当前用户
       const detail = await ctx.service.type.detail(id, user_id);
@@ -394,7 +382,7 @@ export default class TypeController extends Controller {
    *         description: 系统错误
    */
   async delete(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id } = ctx.request.body as { id: number };
 
     if (!id) {
@@ -408,10 +396,7 @@ export default class TypeController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = String(decode.userid);
+      const user_id = String(ctx.state.user.userid);
 
       // 检查类型是否存在且属于当前用户
       const detail = await ctx.service.type.detail(id, user_id);

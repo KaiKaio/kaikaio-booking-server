@@ -26,12 +26,9 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async list(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -104,7 +101,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async save(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { scope, categoryId, amount } = ctx.request.body as {
       scope: string;
       categoryId?: number;
@@ -140,10 +137,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -229,7 +223,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async delete(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { scope, categoryId } = ctx.request.body as {
       scope: string;
       categoryId?: number;
@@ -245,10 +239,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -318,7 +309,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async progress(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { month = '', timezone: timezoneStr = '' } = ctx.query as { month?: string; timezone?: string };
 
     if (
@@ -334,10 +325,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -403,7 +391,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async monthly(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { month = '', timezone: timezoneStr = '' } = ctx.query as { month?: string; timezone?: string };
 
     if (
@@ -419,10 +407,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -499,7 +484,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async monthlySave(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { month, scope, categoryId, amount } = ctx.request.body as {
       month?: string;
       scope?: string;
@@ -539,10 +524,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -633,7 +615,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async monthlyDelete(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { month, scope, categoryId } = ctx.request.body as {
       month?: string;
       scope?: string;
@@ -654,10 +636,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -728,7 +707,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async monthlyProgress(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { month = '', timezone: timezoneStr = '' } = ctx.query as { month?: string; timezone?: string };
 
     if (
@@ -744,10 +723,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -819,7 +795,7 @@ export default class BudgetController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async history(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { startMonth = '', endMonth = '', timezone: timezoneStr = '' } = ctx.query as {
       startMonth?: string;
       endMonth?: string;
@@ -840,10 +816,7 @@ export default class BudgetController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,

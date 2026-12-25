@@ -42,12 +42,9 @@ export default class NoteController extends Controller {
    *                             type: integer
    */
   async list(): Promise<void> {
-    const { ctx, app } = this;
-    // 通过 token 解析，拿到 user_id
-    const token = ctx.request.header.authorization as string;
-    const decode = await app.jwt.verify(token, app.config.jwt.secret);
-    if (!decode) return;
-    const user_id = decode.userid;
+    const { ctx } = this;
+    // 从鉴权中间件获取 user_id
+    const user_id = ctx.state.user.userid;
     if (!user_id && user_id !== 0) {
       ctx.body = {
         code: 500,
@@ -95,7 +92,7 @@ export default class NoteController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async add(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { note } = ctx.request.body as { note: string };
 
     if (!note) {
@@ -108,10 +105,7 @@ export default class NoteController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -170,7 +164,7 @@ export default class NoteController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async delete(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id } = ctx.request.body as { id: number };
 
     if (!id) {
@@ -183,10 +177,7 @@ export default class NoteController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
@@ -244,7 +235,7 @@ export default class NoteController extends Controller {
    *               $ref: '#/components/schemas/ApiResponse'
    */
   async update(): Promise<void> {
-    const { ctx, app } = this;
+    const { ctx } = this;
     const { id, note } = ctx.request.body as { id: number; note: string };
 
     if (!id) {
@@ -257,10 +248,7 @@ export default class NoteController extends Controller {
     }
 
     try {
-      const token = ctx.request.header.authorization as string;
-      const decode = await app.jwt.verify(token, app.config.jwt.secret);
-      if (!decode) return;
-      const user_id = decode.userid;
+      const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
         ctx.body = {
           code: 500,
