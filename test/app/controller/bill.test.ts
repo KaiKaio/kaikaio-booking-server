@@ -533,6 +533,34 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.data.total_expense, '1000.00');
         assert.strictEqual(res.body.data.total_income, '5000.00');
       });
+
+      it('should handle string SUM(amount) from mysql2 without throwing', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 1) {
+              return [{ 'SUM(amount)': '1000.50' }];
+            }
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 2) {
+              return [{ 'SUM(amount)': '5000.00' }];
+            }
+            return [
+              { id: 1, pay_type: '1', amount: '500.00', type_id: '1', type_name: '餐饮' },
+              { id: 2, pay_type: '1', amount: '500.50', type_id: '1', type_name: '餐饮' },
+            ];
+          },
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/data')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-12-31' });
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert.strictEqual(res.body.data.total_expense, '1000.50');
+        assert.strictEqual(res.body.data.total_income, '5000.00');
+        assert.strictEqual(res.body.data.total_data[0].pay_type, 1);
+        assert.strictEqual(res.body.data.total_data[0].amount, 1000.5);
+      });
     });
 
     describe('queyBillByMonthly()', () => {
@@ -562,6 +590,24 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.code === 200);
         assert(res.body.data.length === 2);
         assert(res.body.data[0].month === '2026-01');
+      });
+
+      it('should handle string total_expense from mysql2 without throwing', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async () => [
+            { month: '2026-01', total_expense: '88.8' },
+            { month: '2026-02', total_expense: '120.5' },
+          ],
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/queyBillByMonthly')
+          .set('Authorization', token)
+          .query({ startMonth: '2026-01', endMonth: '2026-12' });
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert.strictEqual(res.body.data[0].total_expense, 88.8);
+        assert.strictEqual(res.body.data[1].total_expense, 120.5);
       });
     });
 

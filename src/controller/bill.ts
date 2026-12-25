@@ -934,8 +934,8 @@ export default class BillController extends Controller {
 
       const { result: list, expenseTotal, incomeTotal } = result;
 
-      const expenseReuslt = expenseTotal[0]['SUM(amount)'] || 0;
-      const incomeReuslt = incomeTotal[0]['SUM(amount)'] || 0;
+      const expenseReuslt = Number(expenseTotal[0]['SUM(amount)'] || 0);
+      const incomeReuslt = Number(incomeTotal[0]['SUM(amount)'] || 0);
 
       // 获取收支构成
       const total_data = list
@@ -1065,7 +1065,7 @@ export default class BillController extends Controller {
       const formateResult = result.map((item: any) => {
         return {
           ...item,
-          total_expense: parseFloat(item.total_expense.toFixed(2)),
+          total_expense: Number(Number(item.total_expense).toFixed(2)),
         };
       });
       ctx.body = {

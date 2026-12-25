@@ -1,4 +1,5 @@
 import { app, mock, assert } from 'egg-mock/bootstrap';
+import { normalizePayType, normalizeAmount } from '../../../src/service/bill';
 
 describe('test/app/service/bill.test.ts', () => {
   describe('BillService', () => {
@@ -121,6 +122,96 @@ describe('test/app/service/bill.test.ts', () => {
         });
 
         assert(result);
+      });
+
+      it('should normalize string SUM(amount) and bill row types', async () => {
+        const mockResult = [
+          {
+            id: 1,
+            pay_type: 1,
+            amount: '20.50',
+            date: '2026-01-15',
+            type_id: '1',
+            type_name: '餐饮',
+            remark: '午餐',
+          },
+          {
+            id: 2,
+            pay_type: '1',
+            amount: '30.00',
+            date: '2026-01-16',
+            type_id: '1',
+            type_name: '餐饮',
+            remark: '晚餐',
+          },
+          {
+            id: 3,
+            pay_type: 'x',
+            amount: '10.00',
+            date: '2026-01-17',
+            type_id: '1',
+            type_name: '餐饮',
+            remark: '未知',
+          },
+        ];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (!sql) return [];
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 3 }];
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 1) {
+              return [{ 'SUM(amount)': '123.45' }];
+            }
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 2) {
+              return [{ 'SUM(amount)': '50.00' }];
+            }
+            return mockResult;
+          },
+        });
+
+        const result = await ctx.service.bill.list({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+          pageNum: 1,
+          pageSize: 10,
+        });
+
+        assert(result);
+        assert.strictEqual(typeof result.expenseTotal[0]['SUM(amount)'], 'number');
+        assert.strictEqual(result.expenseTotal[0]['SUM(amount)'], 123.45);
+        assert.strictEqual(result.incomeTotal[0]['SUM(amount)'], 50);
+        assert.strictEqual(typeof result.result[0].pay_type, 'number');
+        assert.strictEqual(result.result[0].pay_type, 1);
+        assert.strictEqual(result.result[0].amount, 20.5);
+        assert.strictEqual(result.result[1].pay_type, 1);
+        assert.strictEqual(result.result[1].amount, 30);
+        assert.strictEqual(result.result[2].pay_type, 0);
+        assert.strictEqual(result.result[2].amount, 10);
+      });
+
+      it('should normalize null SUM(amount) to 0', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (!sql) return [];
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 0 }];
+            if (sql.includes('SUM(amount)') && sql.includes('pay_type = ?')) {
+              return [{ 'SUM(amount)': null }];
+            }
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.list({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+          pageNum: 1,
+          pageSize: 10,
+        });
+
+        assert(result);
+        assert.strictEqual(result.expenseTotal[0]['SUM(amount)'], 0);
+        assert.strictEqual(result.incomeTotal[0]['SUM(amount)'], 0);
       });
     });
 
@@ -527,6 +618,24 @@ describe('test/app/service/bill.test.ts', () => {
         assert(result[0].total_expense);
       });
 
+      it('should normalize string total_expense to number', async () => {
+        mock(app, 'mysql', {
+          query: async () => [
+            { month: '2026-01', total_expense: '88.8' },
+          ],
+        });
+
+        const result = await ctx.service.bill.queyBillByMonthly({
+          user_id: 1,
+          startMonth: '2026-01-01',
+          endMonth: '2026-12-31',
+        });
+
+        assert(result);
+        assert.strictEqual(typeof result[0].total_expense, 'number');
+        assert.strictEqual(result[0].total_expense, 88.8);
+      });
+
       it('should handle errors', async () => {
         // 模拟数据库查询异常
         mock(app, 'mysql', {
@@ -630,7 +739,7 @@ describe('test/app/service/bill.test.ts', () => {
         let capturedTable: any;
         let capturedRow: any;
         let capturedOption: any;
-        const expectedBill = {
+        const rawBill = {
           id: 2,
           user_id: 1,
           amount: '66.00',
@@ -639,6 +748,10 @@ describe('test/app/service/bill.test.ts', () => {
           date: '2026-01-02 00:00:00',
           pay_type: 1,
         };
+        const expectedBill = {
+          ...rawBill,
+          amount: 66,
+        };
         mock(app, 'mysql', {
           update: async (table: string, row: any, option: any) => {
             capturedTable = table;
@@ -646,7 +759,7 @@ describe('test/app/service/bill.test.ts', () => {
             capturedOption = option;
             return { affectedRows: 1 };
           },
-          get: async () => expectedBill,
+          get: async () => rawBill,
         });
 
         const result = await ctx.service.bill.update({
@@ -684,6 +797,36 @@ describe('test/app/service/bill.test.ts', () => {
         } as any);
 
         assert(result === null);
+      });
+    });
+    describe('normalizePayType() / normalizeAmount()', () => {
+      it('normalizePayType should accept number, numeric string and whitespace string', () => {
+        assert.strictEqual(normalizePayType(1), 1);
+        assert.strictEqual(normalizePayType(2), 2);
+        assert.strictEqual(normalizePayType('1'), 1);
+        assert.strictEqual(normalizePayType('2'), 2);
+        assert.strictEqual(normalizePayType(' 1'), 1);
+        assert.strictEqual(normalizePayType('1.0'), 1);
+      });
+
+      it('normalizePayType should return 0 for invalid values', () => {
+        assert.strictEqual(normalizePayType(null), 0);
+        assert.strictEqual(normalizePayType(undefined), 0);
+        assert.strictEqual(normalizePayType(''), 0);
+        assert.strictEqual(normalizePayType('abc'), 0);
+        assert.strictEqual(normalizePayType('1.5'), 0);
+        assert.strictEqual(normalizePayType(3), 0);
+      });
+
+      it('normalizeAmount should return finite numbers and zero for invalid values', () => {
+        assert.strictEqual(normalizeAmount(123.45), 123.45);
+        assert.strictEqual(normalizeAmount('123.45'), 123.45);
+        assert.strictEqual(normalizeAmount('1.5'), 1.5);
+        assert.strictEqual(normalizeAmount(null), 0);
+        assert.strictEqual(normalizeAmount(undefined), 0);
+        assert.strictEqual(normalizeAmount(''), 0);
+        assert.strictEqual(normalizeAmount('abc'), 0);
+        assert.strictEqual(normalizeAmount(Infinity), 0);
       });
     });
   });

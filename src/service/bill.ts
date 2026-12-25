@@ -21,8 +21,31 @@ interface MonthlyQueryParams {
 interface BillListResult {
   result: Bill[];
   total: { 'COUNT(*)': number }[];
+  // SUM(amount) 在 mysql2 下可能返回字符串或 null，出口统一归一化为 number
   expenseTotal: { 'SUM(amount)': number }[];
   incomeTotal: { 'SUM(amount)': number }[];
+}
+
+// pay_type 归一化：仅接受 1（支出）/ 2（收入），其余一律返回 0
+export function normalizePayType(v: unknown): number {
+  const n = Number(v);
+  return (n === 1 || n === 2) ? n : 0;
+}
+
+// 金额归一化：DECIMAL / SUM 聚合可能返回字符串或 null，统一转为有限 number
+export function normalizeAmount(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+// 账单行出口归一化：统一 pay_type / amount 运行时类型
+function normalizeBillRow(row: Bill | null): Bill | null {
+  if (!row) return null;
+  return {
+    ...row,
+    pay_type: normalizePayType(row.pay_type),
+    amount: normalizeAmount(row.amount),
+  };
 }
 
 export default class BillService extends Service {
@@ -115,7 +138,25 @@ export default class BillService extends Service {
       const total = await app.mysql.query<{ 'COUNT(*)': number }[]>(totalSql, totalParams);
       const expenseTotal = await app.mysql.query<{ 'SUM(amount)': number }[]>(expenseSql, expenseParams);
       const incomeTotal = await app.mysql.query<{ 'SUM(amount)': number }[]>(inComeSql, incomeParams);
-      return { result, total, expenseTotal, incomeTotal };
+      const normalizedResult = result.map((row: any) => ({
+        ...row,
+        pay_type: normalizePayType(row.pay_type),
+        amount: normalizeAmount(row.amount),
+      }));
+      const normalizedExpenseTotal = expenseTotal.map((row: any) => ({
+        ...row,
+        'SUM(amount)': normalizeAmount(row['SUM(amount)']),
+      }));
+      const normalizedIncomeTotal = incomeTotal.map((row: any) => ({
+        ...row,
+        'SUM(amount)': normalizeAmount(row['SUM(amount)']),
+      }));
+      return {
+        result: normalizedResult,
+        total,
+        expenseTotal: normalizedExpenseTotal,
+        incomeTotal: normalizedIncomeTotal,
+      };
     } catch (error: any) {
       this.logger.error('Service - Bill - list - Error:', error.message);
       return null;
@@ -185,7 +226,7 @@ export default class BillService extends Service {
       // 普通账单幂等：client_local_id 非空时先查重，命中直接返回已存在账单（不新增）
       if (params.client_local_id) {
         const existing = await this.findByClientLocalId(params.user_id, params.client_local_id);
-        if (existing) return existing;
+        if (existing) return normalizeBillRow(existing);
       }
       // 仅非空时才写入 client_local_id，空/undefined 时保持历史行为
       const insertParams: Bill = { ...params };
@@ -195,17 +236,19 @@ export default class BillService extends Service {
       const result = await app.mysql.insert('bill', insertParams);
       if (result && result.insertId) {
         const bill = await app.mysql.get('bill', { id: result.insertId, user_id: params.user_id });
-        return bill as Bill | null;
+        return normalizeBillRow(bill as Bill | null);
       }
       return null;
     } catch (error: any) {
       // client_local_id 唯一键冲突（并发重复提交）：回查并返回已存在账单，实现幂等
       if (error.code === 'ER_DUP_ENTRY' && params.client_local_id) {
-        return this.findByClientLocalId(params.user_id, params.client_local_id);
+        const existing = await this.findByClientLocalId(params.user_id, params.client_local_id);
+        return normalizeBillRow(existing);
       }
       // 周期账单唯一键冲突（并发重复提交）：返回已存在的账单，实现幂等
       if (error.code === 'ER_DUP_ENTRY' && params.recurring_cfg_id && params.recurring_due_date) {
-        return this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date);
+        const existing = await this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date);
+        return normalizeBillRow(existing);
       }
       this.logger.error('Service - Bill - add - Error:', error.message);
       return null;
@@ -223,7 +266,7 @@ export default class BillService extends Service {
         LIMIT 1
       `;
       const result = await app.mysql.query(sql, [ user_id, client_local_id ]);
-      return result && result.length > 0 ? result[0] as Bill : null;
+      return result && result.length > 0 ? normalizeBillRow(result[0] as Bill) : null;
     } catch (error: any) {
       this.logger.error('Service - Bill - findByClientLocalId - Error:', error.message);
       return null;
@@ -241,7 +284,7 @@ export default class BillService extends Service {
         LIMIT 1
       `;
       const result = await app.mysql.query(sql, [ user_id, recurring_cfg_id, recurring_due_date ]);
-      return result && result.length > 0 ? result[0] as Bill : null;
+      return result && result.length > 0 ? normalizeBillRow(result[0] as Bill) : null;
     } catch (error: any) {
       this.logger.error('Service - Bill - findRecurring - Error:', error.message);
       return null;
@@ -266,7 +309,7 @@ export default class BillService extends Service {
     const { app } = this;
     try {
       const result = await app.mysql.get('bill', { id, user_id });
-      return result as Bill | null;
+      return normalizeBillRow(result as Bill | null);
     } catch (error: any) {
       this.logger.error('Service - Bill - detail - Error:', error.message);
       return null;
@@ -303,7 +346,7 @@ export default class BillService extends Service {
       );
       if (result.affectedRows === 0) return null;
       const bill = await app.mysql.get('bill', { id: params.id, user_id: params.user_id });
-      return bill as Bill | null;
+      return normalizeBillRow(bill as Bill | null);
     } catch (error: any) {
       this.logger.error('Service - Bill - update - Error:', error.message);
       // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 才返回 null（404）
@@ -351,7 +394,10 @@ export default class BillService extends Service {
         ORDER BY month
       `;
       const result = await app.mysql.query(sql, [ user_id, startStr, endStr ]);
-      return result;
+      return result.map((row: any) => ({
+        ...row,
+        total_expense: normalizeAmount(row.total_expense),
+      }));
     } catch (error: any) {
       this.logger.error('Service - Bill - queyBillByMonthly - Error:', error.message);
       return null;
