@@ -103,4 +103,288 @@ describe('test/app/service/budget.test.ts', () => {
       assert.strictEqual(jun.totalBudget.used, 11);
     });
   });
+
+  describe('monthly budget snapshots', () => {
+    interface MonthlyFixture {
+      monthlyRows?: any[];
+      budgetRows?: any[];
+      bills?: FixtureBill[];
+      historyExpense?: Array<{ month: string; total: number | string }>;
+      captured?: any[];
+      failBudgetList?: boolean;
+    }
+
+    function mockMonthlyDb(fixture: MonthlyFixture) {
+      const {
+        monthlyRows = [],
+        budgetRows = [],
+        bills = [],
+        historyExpense = [],
+        captured = [],
+        failBudgetList = false,
+      } = fixture;
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          if (sql.includes('INSERT INTO budget_monthly')) {
+            return { affectedRows: 1 };
+          }
+          if (sql.includes('DELETE FROM budget_monthly')) {
+            return { affectedRows: 0 };
+          }
+          if (sql.includes('FROM budget_monthly')) {
+            if (sql.includes('BETWEEN')) {
+              const [ , startMonth, endMonth ] = params;
+              return monthlyRows.filter(row => row.month >= startMonth && row.month <= endMonth);
+            }
+            if (sql.includes('AND m.scope = ?')) {
+              const [ , month, scope, categoryId ] = params;
+              return monthlyRows.filter(row =>
+                row.month === month
+                && row.scope === scope
+                && Number(row.category_id) === Number(categoryId)
+              );
+            }
+            if (sql.includes('AND m.month = ?')) {
+              const [ , month ] = params;
+              return monthlyRows.filter(row => row.month === month);
+            }
+            return monthlyRows;
+          }
+          if (sql.includes('FROM budget b')) {
+            if (failBudgetList) throw new Error('mock budget list failure');
+            return budgetRows;
+          }
+          if (sql.includes('DATE_FORMAT')) {
+            return historyExpense;
+          }
+          if (sql.includes('SUM(amount)')) {
+            const [ userId, startStr, endStr ] = params;
+            const matched = bills.filter(row =>
+              Number(row.user_id) === Number(userId)
+              && Number(row.pay_type) === 1
+              && row.date >= startStr
+              && row.date < endStr
+            );
+            if (sql.includes('GROUP BY type_id')) {
+              const grouped = new Map<number, number>();
+              matched.forEach(row => {
+                grouped.set(Number(row.type_id), (grouped.get(Number(row.type_id)) || 0) + Number(row.amount));
+              });
+              return Array.from(grouped.entries()).map(([ type_id, total ]) => ({ type_id, total }));
+            }
+            return [{ total: matched.reduce((sum, row) => sum + Number(row.amount), 0) }];
+          }
+          return [];
+        },
+      });
+    }
+
+    describe('getMonthlyConfig()', () => {
+      const budgetRows = [
+        { id: 1, scope: 'total', category_id: 0, amount: '500.00', updated_at: 11 },
+        { id: 2, scope: 'category', category_id: 3, amount: '120.00', updated_at: 12, category_name: '餐饮' },
+      ];
+
+      it('should fall back to default config when month has no snapshot rows', async () => {
+        mockMonthlyDb({ monthlyRows: [], budgetRows });
+        const result = await ctx.service.budget.getMonthlyConfig(1, '2026-08');
+        assert(result);
+        assert.strictEqual(result.source, 'config');
+        assert.strictEqual(result.totalBudget.amount, 500);
+        assert.strictEqual(result.categoryBudgets[0].categoryName, '餐饮');
+      });
+
+      it('should assemble snapshot config with carriedIn and category name', async () => {
+        mockMonthlyDb({
+          monthlyRows: [
+            { id: 10, month: '2026-08', scope: 'total', category_id: 0, amount: '900.00', carried_in: '150.50', updated_at: 21 },
+            { id: 11, month: '2026-08', scope: 'category', category_id: 3, amount: '300.00', carried_in: '0.00', updated_at: 22, category_name: '餐饮' },
+          ],
+        });
+        const result = await ctx.service.budget.getMonthlyConfig(1, '2026-08');
+        assert(result);
+        assert.strictEqual(result.source, 'snapshot');
+        assert.strictEqual(result.totalBudget.amount, 900);
+        assert.strictEqual(result.totalBudget.carriedIn, 150.5);
+        assert.strictEqual(result.categoryBudgets[0].amount, 300);
+        assert.strictEqual(result.categoryBudgets[0].carriedIn, 0);
+        assert.strictEqual(result.categoryBudgets[0].categoryName, '餐饮');
+      });
+    });
+
+    describe('saveMonthly()', () => {
+      it('should reject invalid month without querying database', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({ captured });
+        const result = await ctx.service.budget.saveMonthly({
+          user_id: 1,
+          month: '2026-8',
+          scope: 'total',
+          category_id: 0,
+          amount: 100,
+        });
+        assert.strictEqual(result, null);
+        assert.strictEqual(captured.length, 0);
+      });
+
+      it('should upsert with amount toFixed(2) and return saved snapshot row', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({
+          captured,
+          monthlyRows: [
+            { id: 5, month: '2026-08', scope: 'category', category_id: 3, amount: '88.50', carried_in: '0.00', updated_at: 777, category_name: '餐饮' },
+          ],
+        });
+        const result = await ctx.service.budget.saveMonthly({
+          user_id: 1,
+          month: '2026-08',
+          scope: 'category',
+          category_id: 3,
+          amount: 88.5,
+        });
+        assert(result);
+        const insert = captured[0];
+        assert(insert.sql.includes('INSERT INTO budget_monthly'));
+        assert(insert.sql.includes('ON DUPLICATE KEY UPDATE'));
+        assert.deepStrictEqual(insert.params.slice(0, 5), [ 1, '2026-08', 'category', 3, '88.50' ]);
+        assert.strictEqual(typeof insert.params[5], 'number');
+        assert.strictEqual(result.scope, 'category');
+        assert.strictEqual(result.month, '2026-08');
+        assert.strictEqual(result.categoryId, 3);
+        assert.strictEqual(result.categoryName, '餐饮');
+        assert.strictEqual(result.amount, 88.5);
+        assert.strictEqual(result.carriedIn, 0);
+        assert.strictEqual(result.updatedAt, 777);
+      });
+    });
+
+    describe('getCarryForward()', () => {
+      it('should roll previous month budget plus carriedIn minus expense', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({
+          captured,
+          monthlyRows: [
+            { id: 1, month: '2026-02', scope: 'total', category_id: 0, amount: '1000.00', carried_in: '50.00', updated_at: 1 },
+          ],
+          bills: [
+            { user_id: 1, type_id: 3, pay_type: 1, amount: 200, date: '2026-02-10 12:00:00' },
+            { user_id: 1, type_id: 3, pay_type: 2, amount: 999, date: '2026-02-10 12:00:00' },
+          ],
+        });
+        const result = await ctx.service.budget.getCarryForward(1, '2026-03', 'UTC');
+        assert.strictEqual(result, 850);
+        assert(captured.some(q => q.sql.includes('FROM budget_monthly') && q.params[1] === '2026-02'));
+      });
+
+      it('should clamp negative carry forward to 0 when overspent', async () => {
+        mockMonthlyDb({
+          monthlyRows: [
+            { id: 1, month: '2026-02', scope: 'total', category_id: 0, amount: '100.00', carried_in: '0.00', updated_at: 1 },
+          ],
+          bills: [
+            { user_id: 1, type_id: 3, pay_type: 1, amount: 500, date: '2026-02-10 12:00:00' },
+          ],
+        });
+        const result = await ctx.service.budget.getCarryForward(1, '2026-03', 'UTC');
+        assert.strictEqual(result, 0);
+      });
+
+      it('should return null when previous month config cannot be resolved', async () => {
+        mockMonthlyDb({ failBudgetList: true });
+        const result = await ctx.service.budget.getCarryForward(1, '2026-03', 'UTC');
+        assert.strictEqual(result, null);
+      });
+    });
+
+    describe('monthlyProgress()', () => {
+      it('should compute available with carriedIn while ratio excludes carriedIn', async () => {
+        mockMonthlyDb({
+          monthlyRows: [
+            { id: 1, month: '2026-08', scope: 'total', category_id: 0, amount: '1000.00', carried_in: '200.00', updated_at: 1 },
+            { id: 2, month: '2026-08', scope: 'category', category_id: 3, amount: '300.00', carried_in: '0.00', updated_at: 2, category_name: '餐饮' },
+          ],
+          bills: [
+            { user_id: 1, type_id: 3, pay_type: 1, amount: 400, date: '2026-08-05 12:00:00' },
+          ],
+        });
+        const result = await ctx.service.budget.monthlyProgress(1, '2026-08', 'UTC');
+        assert(result);
+        assert.strictEqual(result.month, '2026-08');
+        assert.strictEqual(result.source, 'snapshot');
+        assert.strictEqual(result.totalBudget.amount, 1000);
+        assert.strictEqual(result.totalBudget.carriedIn, 200);
+        assert.strictEqual(result.totalBudget.used, 400);
+        assert.strictEqual(result.totalBudget.available, 800);
+        assert.strictEqual(result.totalBudget.ratio, 0.4);
+        assert.strictEqual(result.categoryBudgets[0].used, 400);
+        assert.strictEqual(result.categoryBudgets[0].ratio, 1.3333);
+      });
+    });
+
+    describe('history()', () => {
+      it('should return null when range spans more than 12 months', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({ captured });
+        const result = await ctx.service.budget.history(1, '2025-01', '2026-02', 'UTC');
+        assert.strictEqual(result, null);
+        assert.strictEqual(captured.length, 0);
+      });
+
+      it('should aggregate monthly expenses once and fall back to default config for months without snapshot', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({
+          captured,
+          budgetRows: [
+            { id: 1, scope: 'total', category_id: 0, amount: '1000.00', updated_at: 1 },
+          ],
+          monthlyRows: [
+            { id: 5, month: '2026-02', scope: 'total', category_id: 0, amount: '2000.00', carried_in: '100.00', updated_at: 2 },
+          ],
+          historyExpense: [
+            { month: '2026-01', total: '299.999' },
+            { month: '2026-02', total: '500.00' },
+          ],
+        });
+        const result = await ctx.service.budget.history(1, '2026-01', '2026-03', 'UTC');
+        assert(result);
+        assert.strictEqual(result.months.length, 3);
+        assert.deepStrictEqual(result.months[0], {
+          month: '2026-01',
+          source: 'config',
+          budgetAmount: 1000,
+          carriedIn: 0,
+          expense: 300,
+          available: 700,
+          achievementRatio: 0.3,
+        });
+        assert.deepStrictEqual(result.months[1], {
+          month: '2026-02',
+          source: 'snapshot',
+          budgetAmount: 2000,
+          carriedIn: 100,
+          expense: 500,
+          available: 1600,
+          achievementRatio: 0.25,
+        });
+        assert.deepStrictEqual(result.months[2], {
+          month: '2026-03',
+          source: 'config',
+          budgetAmount: 1000,
+          carriedIn: 0,
+          expense: 0,
+          available: 1000,
+          achievementRatio: 0,
+        });
+
+        const billQueries = captured.filter(q => q.sql.includes('FROM bill'));
+        assert.strictEqual(billQueries.length, 1);
+        assert.deepStrictEqual(billQueries[0].params, [ 1, '2026-01-01 00:00:00', '2026-04-01 00:00:00' ]);
+        const snapshotQueries = captured.filter(q => q.sql.includes('BETWEEN'));
+        assert.strictEqual(snapshotQueries.length, 1);
+        const budgetListQueries = captured.filter(q => q.sql.includes('FROM budget b'));
+        assert.strictEqual(budgetListQueries.length, 1);
+      });
+    });
+  });
 });

@@ -20,6 +20,17 @@ interface BudgetRow {
   category_name?: string | null;
 }
 
+interface MonthlyBudgetRow {
+  id: number;
+  month: string;
+  scope: string;
+  category_id: number;
+  amount: number | string;
+  carried_in: number | string;
+  updated_at: number | string;
+  category_name?: string | null;
+}
+
 export default class BudgetService extends Service {
   private checkDatabase(): boolean {
     if (!this.app.mysql) {
@@ -229,5 +240,290 @@ export default class BudgetService extends Service {
     });
 
     return { month, totalBudget, categoryBudgets };
+  }
+
+  // 查询指定月份预算配置：优先月度快照，无快照行时回退默认配置（source 标明来源）
+  async getMonthlyConfig(user_id: string | number, month: string): Promise<any | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    try {
+      const rows: MonthlyBudgetRow[] = await app.mysql.query(
+        `
+        SELECT m.id, m.month, m.scope, m.category_id, m.amount, m.carried_in, m.updated_at, t.name AS category_name
+        FROM budget_monthly m
+        LEFT JOIN type t ON t.id = m.category_id AND t.is_delete = 0
+        WHERE m.user_id = ? AND m.month = ?
+        ORDER BY m.category_id ASC
+        `,
+        [ user_id, month ]
+      );
+      if (!rows || rows.length === 0) {
+        const fallback = await this.list(user_id);
+        if (!fallback) return null;
+        return { ...fallback, source: 'config' };
+      }
+
+      let totalBudget: any = null;
+      const categoryBudgets: any[] = [];
+      rows.forEach(row => {
+        if (row.scope === 'total') {
+          totalBudget = {
+            amount: Number(row.amount),
+            carriedIn: Number(row.carried_in) || 0,
+            updatedAt: Number(row.updated_at),
+          };
+        } else {
+          categoryBudgets.push({
+            id: row.id,
+            categoryId: row.category_id,
+            categoryName: row.category_name || '',
+            amount: Number(row.amount),
+            carriedIn: Number(row.carried_in) || 0,
+            updatedAt: Number(row.updated_at),
+          });
+        }
+      });
+      return { totalBudget, categoryBudgets, source: 'snapshot' };
+    } catch (error: any) {
+      this.logger.error('Service - Budget - getMonthlyConfig - Error:', error.message);
+      return null;
+    }
+  }
+
+  // 保存月度预算快照（按 user_id + month + scope + category_id upsert）
+  async saveMonthly(params: {
+    user_id: string | number;
+    month: string;
+    scope: string;
+    category_id: number;
+    amount: number;
+  }): Promise<any | null> {
+    if (!this.checkDatabase()) return null;
+    if (!params.month || !/^\d{4}-\d{2}$/.test(params.month)) return null;
+    const { app } = this;
+    const updatedAt = Date.now();
+    try {
+      const sql = `
+        INSERT INTO budget_monthly (user_id, month, scope, category_id, amount, carried_in, updated_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?)
+        ON DUPLICATE KEY UPDATE amount = VALUES(amount), updated_at = VALUES(updated_at)
+      `;
+      await app.mysql.query(sql, [
+        params.user_id,
+        params.month,
+        params.scope,
+        params.category_id,
+        params.amount.toFixed(2),
+        updatedAt,
+      ]);
+
+      const rows: MonthlyBudgetRow[] = await app.mysql.query(
+        `
+        SELECT m.id, m.month, m.scope, m.category_id, m.amount, m.carried_in, m.updated_at, t.name AS category_name
+        FROM budget_monthly m
+        LEFT JOIN type t ON t.id = m.category_id AND t.is_delete = 0
+        WHERE m.user_id = ? AND m.month = ? AND m.scope = ? AND m.category_id = ?
+        `,
+        [ params.user_id, params.month, params.scope, params.category_id ]
+      );
+      if (!rows || rows.length === 0) return null;
+      const row = rows[0];
+      const result: any = {
+        scope: row.scope,
+        month: row.month,
+        amount: Number(row.amount),
+        carriedIn: Number(row.carried_in) || 0,
+        updatedAt: Number(row.updated_at),
+      };
+      if (row.scope === 'category') {
+        result.categoryId = row.category_id;
+        result.categoryName = row.category_name || '';
+      }
+      return result;
+    } catch (error: any) {
+      this.logger.error('Service - Budget - saveMonthly - Error:', error.message);
+      return null;
+    }
+  }
+
+  // 删除月度预算快照（幂等）
+  async deleteMonthly(params: {
+    user_id: string | number;
+    month: string;
+    scope: string;
+    category_id: number;
+  }): Promise<MysqlResult | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    try {
+      const result = await app.mysql.query(
+        'DELETE FROM budget_monthly WHERE user_id = ? AND month = ? AND scope = ? AND category_id = ?',
+        [ params.user_id, params.month, params.scope, params.category_id ]
+      );
+      return result as unknown as MysqlResult;
+    } catch (error: any) {
+      this.logger.error('Service - Budget - deleteMonthly - Error:', error.message);
+      return null;
+    }
+  }
+
+  // 计算指定月份可滚入结余 = 上月（总预算 + 滚入 − 实际支出），下限 0（超支不滚负数）
+  async getCarryForward(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<number | null> {
+    const prevMonth = dayjs.tz(`${month}-01`, timezoneStr).subtract(1, 'month').format('YYYY-MM');
+    const prevConfig = await this.getMonthlyConfig(user_id, prevMonth);
+    if (!prevConfig) return null;
+
+    const prevAmount = prevConfig.totalBudget?.amount ?? 0;
+    const prevCarriedIn = Number(prevConfig.totalBudget?.carriedIn ?? 0);
+    const prevExpense = await this.getMonthExpense(user_id, prevMonth, timezoneStr);
+    if (!prevExpense) return null;
+
+    const round2 = (num: number) => Math.round(num * 100) / 100;
+    return Math.max(0, round2(prevAmount + prevCarriedIn - prevExpense.total));
+  }
+
+  // 月度预算进度（含结余滚入；分类不做滚动）
+  async monthlyProgress(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<any | null> {
+    const config = await this.getMonthlyConfig(user_id, month);
+    if (!config) return null;
+    const expense = await this.getMonthExpense(user_id, month, timezoneStr);
+    if (!expense) return null;
+
+    const round2 = (num: number) => Math.round(num * 100) / 100;
+    const round4 = (num: number) => Math.round(num * 10000) / 10000;
+
+    let totalBudget: any = null;
+    if (config.totalBudget) {
+      const amount = Number(config.totalBudget.amount) || 0;
+      const carriedIn = Number(config.totalBudget.carriedIn ?? 0) || 0;
+      const used = round4(expense.total);
+      totalBudget = {
+        amount,
+        carriedIn,
+        used,
+        available: round2(amount + carriedIn - used),
+        ratio: amount > 0 ? round4(used / amount) : 0,
+      };
+    }
+
+    const categoryBudgets = config.categoryBudgets.map((item: any) => {
+      const used = round4(expense.byCategory[item.categoryId] || 0);
+      return {
+        categoryId: item.categoryId,
+        categoryName: item.categoryName,
+        amount: item.amount,
+        used,
+        ratio: item.amount > 0 ? round4(used / item.amount) : 0,
+      };
+    });
+
+    return {
+      month,
+      source: config.source,
+      totalBudget,
+      categoryBudgets,
+    };
+  }
+
+  // 历史预算达成率：区间内一次性聚合支出与快照，避免逐月 N+1
+  async history(
+    user_id: string | number,
+    startMonth: string,
+    endMonth: string,
+    timezoneStr = 'UTC'
+  ): Promise<{ months: any[] } | null> {
+    if (!this.checkDatabase()) return null;
+    if (
+      !startMonth || !/^\d{4}-\d{2}$/.test(startMonth)
+      || !endMonth || !/^\d{4}-\d{2}$/.test(endMonth)
+      || startMonth > endMonth
+    ) {
+      return null;
+    }
+
+    const { app } = this;
+    const round2 = (num: number) => Math.round(num * 100) / 100;
+    const round4 = (num: number) => Math.round(num * 10000) / 10000;
+    try {
+      const [ startYear, startMon ] = startMonth.split('-').map(Number);
+      const [ endYear, endMon ] = endMonth.split('-').map(Number);
+      const monthCount = ((endYear - startYear) * 12) + (endMon - startMon) + 1;
+      if (monthCount > 12) return null;
+
+      const startCursor = dayjs.tz(`${startMonth}-01`, timezoneStr).startOf('month');
+      const endCursor = dayjs.tz(`${endMonth}-01`, timezoneStr).startOf('month');
+      const months: string[] = [];
+      for (let i = 0; i < monthCount; i++) {
+        months.push(startCursor.add(i, 'month').format('YYYY-MM'));
+      }
+
+      const rangeStart = startCursor.format('YYYY-MM-DD HH:mm:ss');
+      const rangeEnd = endCursor.add(1, 'month').format('YYYY-MM-DD HH:mm:ss');
+
+      // 单条 SQL 聚合整个区间各月支出（DATE_FORMAT 仅用于分组，区间过滤仍走 date 索引）
+      const expenseSql = `
+        SELECT DATE_FORMAT(date, '%Y-%m') AS month, COALESCE(SUM(amount), 0) AS total
+        FROM bill
+        WHERE user_id = ? AND pay_type = 1 AND date >= ? AND date < ?
+        GROUP BY DATE_FORMAT(date, '%Y-%m')
+      `;
+      const expenseRows: any[] = await app.mysql.query(expenseSql, [ user_id, rangeStart, rangeEnd ]);
+      const expenseByMonth: Record<string, number> = {};
+      (expenseRows || []).forEach(row => {
+        expenseByMonth[String(row.month)] = Number(row.total) || 0;
+      });
+
+      // 单条 SQL 拉取区间快照，在内存按月份分组
+      const snapshotSql = `
+        SELECT month, scope, category_id, amount, carried_in, updated_at
+        FROM budget_monthly
+        WHERE user_id = ? AND month BETWEEN ? AND ?
+      `;
+      const snapshotRows: any[] = await app.mysql.query(snapshotSql, [ user_id, startMonth, endMonth ]);
+      const snapshotByMonth: Record<string, { amount: number; carriedIn: number }> = {};
+      (snapshotRows || []).forEach(row => {
+        const monthKey = String(row.month);
+        if (!snapshotByMonth[monthKey]) {
+          snapshotByMonth[monthKey] = { amount: 0, carriedIn: 0 };
+        }
+        if (row.scope === 'total') {
+          snapshotByMonth[monthKey].amount = Number(row.amount) || 0;
+          snapshotByMonth[monthKey].carriedIn = Number(row.carried_in) || 0;
+        }
+      });
+
+      // 历史无快照月份取当前默认配置（可接受的近似口径），仅在有缺失时查一次 list()
+      let defaultAmount = 0;
+      const hasConfigMonth = months.some(month => !snapshotByMonth[month]);
+      if (hasConfigMonth) {
+        const defaultConfig = await this.list(user_id);
+        if (!defaultConfig) return null;
+        defaultAmount = Number(defaultConfig.totalBudget?.amount ?? 0);
+      }
+
+      const resultMonths = months.map(month => {
+        const snapshot = snapshotByMonth[month];
+        const source = snapshot ? 'snapshot' : 'config';
+        const budgetAmount = snapshot ? snapshot.amount : defaultAmount;
+        const carriedIn = snapshot ? snapshot.carriedIn : 0;
+        const expense = round2(expenseByMonth[month] || 0);
+        const available = round2(budgetAmount + carriedIn - expense);
+        const achievementRatio = budgetAmount > 0 ? round4(expense / budgetAmount) : 0;
+        return {
+          month,
+          source,
+          budgetAmount,
+          carriedIn,
+          expense,
+          available,
+          achievementRatio,
+        };
+      });
+
+      return { months: resultMonths };
+    } catch (error: any) {
+      this.logger.error('Service - Budget - history - Error:', error.message);
+      return null;
+    }
   }
 }

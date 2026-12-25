@@ -44,6 +44,11 @@ export default (app: Application): void => {
   router.post('/api/budget/save', _jwt, controller.budget.save); // 新增/更新预算
   router.post('/api/budget/delete', _jwt, controller.budget.delete); // 删除预算
   router.get('/api/budget/progress', _jwt, controller.budget.progress); // 月度预算进度
+  router.get('/api/budget/monthly', _jwt, controller.budget.monthly); // 月度预算配置（快照优先）
+  router.post('/api/budget/monthly/save', _jwt, controller.budget.monthlySave); // 保存月度预算快照
+  router.post('/api/budget/monthly/delete', _jwt, controller.budget.monthlyDelete); // 删除月度预算快照
+  router.get('/api/budget/monthly/progress', _jwt, controller.budget.monthlyProgress); // 月度预算进度（含滚入）
+  router.get('/api/budget/history', _jwt, controller.budget.history); // 历史预算达成率
 
   // 配置同步
   router.post('/api/sync/pull', _jwt, controller.sync.pull); // 增量拉取配置

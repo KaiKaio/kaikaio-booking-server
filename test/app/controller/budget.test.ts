@@ -59,4 +59,219 @@ describe('test/app/controller/budget.test.ts', () => {
       assert.strictEqual(queryCount, 0);
     });
   });
+
+  describe('monthly budget endpoints', () => {
+    const createToken = (userid = 1) => {
+      return app.jwt.sign({ userid }, app.config.jwt.secret, { expiresIn: '1h' });
+    };
+
+    describe('GET /api/budget/monthly', () => {
+      it('should return 400 when timezone is missing', async () => {
+        const token = createToken(1);
+        let queryCount = 0;
+        mock(app, 'mysql', {
+          query: async () => {
+            queryCount++;
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .get('/api/budget/monthly')
+          .set('Authorization', token)
+          .query({ month: '2026-08' });
+
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(queryCount, 0);
+      });
+
+      it('should return monthly snapshot config with source', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('FROM budget_monthly')) {
+              return [{ id: 1, month: '2026-08', scope: 'total', category_id: 0, amount: '800.00', carried_in: '50.00', updated_at: 1 }];
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .get('/api/budget/monthly')
+          .set('Authorization', token)
+          .query({ month: '2026-08', timezone: 'UTC' });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.source, 'snapshot');
+        assert.strictEqual(res.body.data.totalBudget.amount, 800);
+        assert.strictEqual(res.body.data.totalBudget.carriedIn, 50);
+      });
+    });
+
+    describe('POST /api/budget/monthly/save', () => {
+      it('should return 400 when amount is not positive', async () => {
+        const token = createToken(1);
+        let queryCount = 0;
+        mock(app, 'mysql', {
+          query: async () => {
+            queryCount++;
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/budget/monthly/save')
+          .set('Authorization', token)
+          .send({ month: '2026-08', scope: 'total', amount: 0 });
+
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(res.body.msg, '预算金额不合法');
+        assert.strictEqual(queryCount, 0);
+      });
+
+      it('should return 400 when category scope is missing categoryId', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async () => [],
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/budget/monthly/save')
+          .set('Authorization', token)
+          .send({ month: '2026-08', scope: 'category', amount: 100 });
+
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(res.body.msg, '请选择分类');
+      });
+
+      it('should save monthly total budget snapshot', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('INSERT INTO budget_monthly')) return { affectedRows: 1 };
+            if (sql.includes('FROM budget_monthly')) {
+              return [{ id: 1, month: '2026-08', scope: 'total', category_id: 0, amount: '500.00', carried_in: '0.00', updated_at: 123 }];
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/budget/monthly/save')
+          .set('Authorization', token)
+          .send({ month: '2026-08', scope: 'total', amount: 500 });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.month, '2026-08');
+        assert.strictEqual(res.body.data.scope, 'total');
+        assert.strictEqual(res.body.data.amount, 500);
+        assert.strictEqual(res.body.data.carriedIn, 0);
+      });
+    });
+
+    describe('POST /api/budget/monthly/delete', () => {
+      it('should delete monthly budget snapshot idempotently', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async () => ({ affectedRows: 0 }),
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/budget/monthly/delete')
+          .set('Authorization', token)
+          .send({ month: '2026-08', scope: 'total' });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data, null);
+      });
+    });
+
+    describe('GET /api/budget/monthly/progress', () => {
+      it('should return progress including carriedIn', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('FROM budget_monthly')) {
+              return [{ id: 1, month: '2026-08', scope: 'total', category_id: 0, amount: '1000.00', carried_in: '200.00', updated_at: 1 }];
+            }
+            if (sql.includes('SUM(amount)')) {
+              if (sql.includes('GROUP BY type_id')) return [];
+              return [{ total: 400 }];
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .get('/api/budget/monthly/progress')
+          .set('Authorization', token)
+          .query({ month: '2026-08', timezone: 'UTC' });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.month, '2026-08');
+        assert.strictEqual(res.body.data.source, 'snapshot');
+        assert.strictEqual(res.body.data.totalBudget.carriedIn, 200);
+        assert.strictEqual(res.body.data.totalBudget.available, 800);
+        assert.strictEqual(res.body.data.totalBudget.ratio, 0.4);
+      });
+    });
+
+    describe('GET /api/budget/history', () => {
+      it('should return 500 when startMonth is after endMonth', async () => {
+        const token = createToken(1);
+        let queryCount = 0;
+        mock(app, 'mysql', {
+          query: async () => {
+            queryCount++;
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .get('/api/budget/history')
+          .set('Authorization', token)
+          .query({ startMonth: '2026-09', endMonth: '2026-08', timezone: 'UTC' });
+
+        assert.strictEqual(res.body.code, 500);
+        assert.strictEqual(queryCount, 0);
+      });
+
+      it('should return history months', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DATE_FORMAT')) {
+              return [{ month: '2026-08', total: '300.00' }];
+            }
+            if (sql.includes('FROM budget_monthly')) {
+              return [{ month: '2026-08', scope: 'total', category_id: 0, amount: '1000.00', carried_in: '0.00', updated_at: 1 }];
+            }
+            if (sql.includes('FROM budget b')) {
+              return [{ id: 1, scope: 'total', category_id: 0, amount: '500.00', updated_at: 1 }];
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .get('/api/budget/history')
+          .set('Authorization', token)
+          .query({ startMonth: '2026-08', endMonth: '2026-08', timezone: 'UTC' });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.months.length, 1);
+        assert.strictEqual(res.body.data.months[0].month, '2026-08');
+        assert.strictEqual(res.body.data.months[0].source, 'snapshot');
+        assert.strictEqual(res.body.data.months[0].budgetAmount, 1000);
+        assert.strictEqual(res.body.data.months[0].expense, 300);
+        assert.strictEqual(res.body.data.months[0].available, 700);
+        assert.strictEqual(res.body.data.months[0].achievementRatio, 0.3);
+      });
+    });
+  });
 });
