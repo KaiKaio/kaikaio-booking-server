@@ -24,6 +24,7 @@ services:
 volumes:
   upload_data:
 
-# 注意：请创建 .env 文件，并设置 JWT_PUBLIC_KEY 的值
+# 注意：请创建 .env 文件，并设置 EGG_KEYS、JWT_PUBLIC_KEY 的值
+# 环境变量统一使用 PORT / MYSQL_DB / JWT_PUBLIC_KEY；旧名 APP_PORT / MYSQL_DATABASE / JWT_SECRET_KEY 已废弃
 # JWT_PUBLIC_KEY=你的RSA公钥内容（从 ./config/ssl_key/rsa_public_key.pem 复制）
 # 数据库凭据请写入 .env（参考 .env.example），不要写在本文件

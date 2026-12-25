@@ -21,10 +21,11 @@ CMD ["node", "./node_modules/egg-scripts/bin/egg-scripts.js", "start", "--title=
 # docker pull kaikaioano/kaikaio-booking-server:branch-master
 # docker build -t kaikaio-booking-server:branch-master .
 
-# 运行前 export MYSQL_HOST/MYSQL_PORT/MYSQL_USER/MYSQL_PASSWORD/MYSQL_DB/EGG_KEYS（参考 .env.example）
+# 运行前 export EGG_KEYS/MYSQL_HOST/MYSQL_PORT/MYSQL_USER/MYSQL_PASSWORD/MYSQL_DB/JWT_PUBLIC_KEY（参考 .env.example）
+# 环境变量统一使用 PORT / MYSQL_DB / JWT_PUBLIC_KEY；旧名 APP_PORT / MYSQL_DATABASE / JWT_SECRET_KEY 已废弃
 # docker run 
 # -d --name kaikaio-booking-server -p 7009:7009 
-# -e PORT=7009 -e MYSQL_HOST=host.docker.internal 
+# -e EGG_KEYS=$EGG_KEYS -e PORT=7009 -e MYSQL_HOST=host.docker.internal 
 # -e MYSQL_PORT=3306 -e MYSQL_USER=$MYSQL_USER -e MYSQL_PASSWORD=$MYSQL_PASSWORD 
 # -e MYSQL_DB=$MYSQL_DB 
 # -e REMOTE_USER_SERVICE_URL=http://host.docker.internal:4000

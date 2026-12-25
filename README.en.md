@@ -102,20 +102,28 @@ npm install
 Create a `.env` file (optional) or configure environment variables:
 
 ```bash
-# JWT
+# Cookie signing key (required, random string >= 32 chars)
+EGG_KEYS=your_random_32_plus_chars
+
+# JWT (RSA public key; alternatively place the pem at config/ssl_key/rsa_public_key.pem)
+# Note: JWT only uses the RSA public key; JWT_SECRET_KEY is deprecated and ignored
 JWT_PUBLIC_KEY=your_public_key_here
-JWT_SECRET_KEY=your_secret_key_here
 
 # MySQL
 MYSQL_HOST=localhost
 MYSQL_PORT=3306
 MYSQL_USER=root
 MYSQL_PASSWORD=your_password
-MYSQL_DATABASE=kaikaio_booking
+MYSQL_DB=kaikaio_booking
 
 # Application
-APP_PORT=7009
+PORT=7009
+
+# Remote user service
+REMOTE_USER_SERVICE_URL=http://127.0.0.1:4000
 ```
+
+> Deprecated names: `MYSQL_DATABASE` (use `MYSQL_DB`) and `APP_PORT` (use `PORT`) are still read with a startup warning; `JWT_SECRET_KEY` is deprecated and ignored.
 
 ### Initialize Database
 
@@ -230,12 +238,15 @@ docker run -p 7009:7009 --name kaikaio-booking-server kaikaio-booking-server
 
 Make sure to configure the following environment variables:
 
-- JWT_PUBLIC_KEY
-- JWT_SECRET_KEY
+- EGG_KEYS
+- JWT_PUBLIC_KEY (or mount config/ssl_key/rsa_public_key.pem)
 - MYSQL_HOST
+- MYSQL_PORT
 - MYSQL_USER
 - MYSQL_PASSWORD
-- MYSQL_DATABASE
+- MYSQL_DB
+- REMOTE_USER_SERVICE_URL
+- PORT
 
 ## 🤝 Contributing
 

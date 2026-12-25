@@ -42,12 +42,12 @@ fi
 docker run -d \
     --name $CONTAINER_NAME \
     -p 7009:7009 \
-    -e PORT=7009 \
+    -e PORT=${PORT:-${APP_PORT:-7009}} \
     -e MYSQL_HOST=${MYSQL_HOST:-host.docker.internal} \
     -e MYSQL_PORT=${MYSQL_PORT:-3306} \
     -e MYSQL_USER=${MYSQL_USER:-root} \
     -e MYSQL_PASSWORD=${MYSQL_PASSWORD:-} \
-    -e MYSQL_DB=${MYSQL_DB:-kaikaio-booking-db} \
+    -e MYSQL_DB=${MYSQL_DB:-${MYSQL_DATABASE:-kaikaio-booking-db}} \
     --restart unless-stopped \
     $IMAGE_NAME:$IMAGE_TAG
 

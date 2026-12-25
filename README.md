@@ -102,19 +102,25 @@ npm install
 创建 `.env` 文件（可选）或配置环境变量：
 
 ```bash
+# Cookie 签名密钥（必填，≥32 位随机字符串）
+EGG_KEYS=your_random_32_plus_chars
+
 # JWT（RSA 公钥，签发与验签共用；也可将 pem 放到 config/ssl_key/rsa_public_key.pem 自动读取）
+# 注意：JWT 仅使用 RSA 公钥，不再读取 JWT_SECRET_KEY（该变量已废弃）
 JWT_PUBLIC_KEY=your_public_key_here
-JWT_SECRET_KEY=your_secret_key_here
 
 # MySQL
 MYSQL_HOST=localhost
 MYSQL_PORT=3306
 MYSQL_USER=root
 MYSQL_PASSWORD=your_password
-MYSQL_DATABASE=kaikaio_booking
+MYSQL_DB=kaikaio_booking
 
 # 应用
-APP_PORT=7009
+PORT=7009
+
+# 远程用户服务
+REMOTE_USER_SERVICE_URL=http://127.0.0.1:4000
 ```
 
 > ⚠️ **自托管部署必读：远程用户服务**
@@ -127,8 +133,10 @@ APP_PORT=7009
 > REMOTE_USER_SERVICE_URL=http://127.0.0.1:4000
 > ```
 >
-> 自托管最小可用所需的完整环境变量清单：`JWT_PUBLIC_KEY`（或 `config/ssl_key/rsa_public_key.pem`）、`MYSQL_*`、`REMOTE_USER_SERVICE_URL`、`APP_PORT`。
+> 自托管最小可用所需的完整环境变量清单：`EGG_KEYS`、`JWT_PUBLIC_KEY`（或 `config/ssl_key/rsa_public_key.pem`）、`MYSQL_*`、`REMOTE_USER_SERVICE_URL`、`PORT`。
 > `/api/user/public_key` 返回的公钥与签发 JWT 的密钥同源（`config.jwt.secret`），只配 pem 文件不配环境变量也能正常登录。
+>
+> 旧变量名兼容说明：`MYSQL_DATABASE` 已废弃，请改用 `MYSQL_DB`；`APP_PORT` 已废弃，请改用 `PORT`；`JWT_SECRET_KEY` 已废弃且不会被读取。使用废弃变量启动时会输出明确告警。
 
 ### 初始化数据库
 
@@ -243,12 +251,15 @@ docker run -p 7009:7009 --name kaikaio-booking-server kaikaio-booking-server
 
 确保配置了以下环境变量：
 
-- JWT_PUBLIC_KEY
-- JWT_SECRET_KEY
+- EGG_KEYS
+- JWT_PUBLIC_KEY（或挂载 config/ssl_key/rsa_public_key.pem）
 - MYSQL_HOST
+- MYSQL_PORT
 - MYSQL_USER
 - MYSQL_PASSWORD
-- MYSQL_DATABASE
+- MYSQL_DB
+- REMOTE_USER_SERVICE_URL
+- PORT
 
 ## 🤝 贡献指南
 

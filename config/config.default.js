@@ -7,6 +7,24 @@ require('dotenv').config();
 const fs = require('node:fs');
 const path = require('node:path');
 
+const envValue = name => {
+  const value = process.env[name];
+  return value === undefined || value === '' ? '' : value;
+};
+
+// 兼容已废弃的环境变量名：优先使用当前变量名，旧变量给出明确告警
+const resolveEnvAlias = (currentName, legacyName) => {
+  const current = envValue(currentName);
+  const legacy = envValue(legacyName);
+  if (!legacy) return current;
+  if (!current) {
+    console.warn(`[config] 环境变量 ${legacyName} 已废弃，请改用 ${currentName}；当前已按 ${currentName} 兼容读取`);
+    return legacy;
+  }
+  console.warn(`[config] 环境变量 ${legacyName} 已废弃且被忽略，请改用 ${currentName}`);
+  return current;
+};
+
 /**
  * @param {Egg.EggAppInfo} appInfo app info
  */
@@ -16,6 +34,13 @@ module.exports = appInfo => {
    * @type {Egg.EggAppConfig}
    **/
   const config = exports = {};
+
+  const mysqlDatabase = resolveEnvAlias('MYSQL_DB', 'MYSQL_DATABASE') || 'kaikaio-booking-db';
+  const appPort = Number(resolveEnvAlias('PORT', 'APP_PORT')) || 7009;
+
+  if (envValue('JWT_SECRET_KEY')) {
+    console.warn('[config] 环境变量 JWT_SECRET_KEY 已废弃且不会被读取；JWT 使用 RSA 公钥，请配置 JWT_PUBLIC_KEY 或放置 config/ssl_key/rsa_public_key.pem');
+  }
 
   let public_key = process.env.JWT_PUBLIC_KEY || '';
 
@@ -33,6 +58,10 @@ module.exports = appInfo => {
       const body = public_key.replace(header, '').replace(footer, '').replace(/\s/g, '');
       public_key = `${header}\n${body}\n${footer}`;
     }
+  }
+
+  if (!public_key && process.env.EGG_SERVER_ENV !== 'unittest') {
+    throw new Error('[config] 缺少 JWT 公钥：请设置环境变量 JWT_PUBLIC_KEY，或将公钥文件放到 config/ssl_key/rsa_public_key.pem');
   }
 
   // use for cookie sign key, should change to your own and keep security
@@ -158,7 +187,7 @@ module.exports = appInfo => {
       port: process.env.MYSQL_PORT || '3306',
       user: process.env.MYSQL_USER || 'root',
       password: process.env.MYSQL_PASSWORD,
-      database: process.env.MYSQL_DB || 'kaikaio-booking-db',
+      database: mysqlDatabase,
       charset: 'utf8mb4',
     },
     app: true,
@@ -172,7 +201,7 @@ module.exports = appInfo => {
   config.cluster = {
     listen: {
       path: '',
-      port: Number(process.env.PORT) || 7009,
+      port: appPort,
       // 生产建议绑定 ZeroTier 网卡 IP 收窄暴露面
       hostname: process.env.BIND_HOST || '0.0.0.0',
     },
