@@ -343,6 +343,24 @@ describe('test/app/service/bill.test.ts', () => {
         assert(result);
         assert(result.affectedRows === 0);
       });
+
+      it('should rethrow database errors so controller can return 500', async () => {
+        // 模拟数据库删除操作抛出异常
+        mock(app, 'mysql', {
+          delete: async () => {
+            throw new Error('Database error');
+          },
+        });
+
+        // 异常向上抛（controller 统一回 500）；仅 affectedRows === 0 才由 controller 回 404
+        let threw = false;
+        try {
+          await ctx.service.bill.delete(1, 1);
+        } catch (e) {
+          threw = true;
+        }
+        assert(threw === true);
+      });
     });
 
     /**
@@ -451,6 +469,29 @@ describe('test/app/service/bill.test.ts', () => {
 
         assert(result);
         assert(result.affectedRows === 0);
+      });
+
+      it('should return Error when insert fails', async () => {
+        mock(app, 'mysql', {
+          query: async () => undefined,
+          insert: async () => {
+            throw new Error('insert failed');
+          },
+        });
+
+        const result = await ctx.service.bill.batchAdd([
+          {
+            user_id: 1,
+            pay_type: '1',
+            amount: '50.00',
+            date: '2026-01-15',
+            type_id: '1',
+            type_name: '餐饮',
+            remark: '午餐',
+          },
+        ]);
+
+        assert(result instanceof Error);
       });
     });
 

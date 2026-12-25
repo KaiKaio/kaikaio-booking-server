@@ -183,6 +183,29 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.code === 200);
         assert(res.body.msg === '请求成功');
       });
+
+      it('should return 500 when database throws', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          update: async () => {
+            throw new Error('db down');
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({
+            id: 1,
+            amount: 200,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: '2026-03-18',
+          });
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(res.body.msg === '系统错误');
+      });
     });
 
     describe('delete()', () => {
@@ -207,6 +230,34 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.msg === '请求成功');
+      });
+
+      it('should return 404 when bill does not exist', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', { delete: async () => ({ affectedRows: 0 }) });
+        const res = await app.httpRequest()
+          .post('/api/bill/delete')
+          .set('Authorization', token)
+          .send({ id: 999 });
+        assert(res.status === 200);
+        assert(res.body.code === 404);
+        assert(res.body.msg === '记录不存在或无权删除');
+      });
+
+      it('should return 500 when database throws', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          delete: async () => {
+            throw new Error('db down');
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/delete')
+          .set('Authorization', token)
+          .send({ id: 1 });
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(res.body.msg === '系统错误');
       });
     });
 
@@ -310,7 +361,10 @@ describe('test/app/controller/bill.test.ts', () => {
 
       it('should batch add bills successfully', async () => {
         const token = createToken(1);
-        mock(app, 'mysql', { insert: async () => ({ affectedRows: 2 }) });
+        mock(app, 'mysql', {
+          query: async () => undefined,
+          insert: async () => ({ affectedRows: 2 }),
+        });
         const res = await app.httpRequest()
           .post('/api/bill/batchAdd')
           .set('Authorization', token)
@@ -335,6 +389,40 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.msg === '请求成功');
+      });
+
+      it('should return 500 when insert fails', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async () => undefined,
+          insert: async () => {
+            throw new Error('批量添加账单失败');
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/batchAdd')
+          .set('Authorization', token)
+          .send([
+            {
+              amount: 100,
+              type_id: 1,
+              type_name: '餐饮',
+              pay_type: 1,
+              date: '2026-03-18',
+              remark: '午餐',
+            },
+            {
+              amount: 200,
+              type_id: 2,
+              type_name: '交通',
+              pay_type: 1,
+              date: '2026-03-19',
+              remark: '打车',
+            },
+          ]);
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(res.body.msg === '批量添加账单失败');
       });
     });
 

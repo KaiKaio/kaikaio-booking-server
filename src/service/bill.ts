@@ -290,7 +290,8 @@ export default class BillService extends Service {
       return result;
     } catch (error: any) {
       this.logger.error('Service - Bill - delete - Error:', error.message);
-      return null;
+      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 由 controller 回 404
+      throw error;
     }
   }
 

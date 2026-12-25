@@ -508,7 +508,15 @@ export default class BillController extends Controller {
         } as Bill;
       });
 
-      await ctx.service.bill.batchAdd(params);
+      const result = await ctx.service.bill.batchAdd(params);
+      if (result instanceof Error || !result || result.affectedRows === 0) {
+        ctx.body = {
+          code: 500,
+          msg: result instanceof Error ? result.message : '批量添加账单失败',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
 
       ctx.body = {
         code: 200,
@@ -760,7 +768,23 @@ export default class BillController extends Controller {
         return;
       }
 
-      await ctx.service.bill.delete(id, user_id);
+      const result = await ctx.service.bill.delete(id, user_id);
+      if (!result) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+      if (result.affectedRows === 0) {
+        ctx.body = {
+          code: 404,
+          msg: '记录不存在或无权删除',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
       ctx.body = {
         code: 200,
         msg: '请求成功',
