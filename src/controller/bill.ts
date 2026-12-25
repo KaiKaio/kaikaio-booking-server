@@ -681,6 +681,14 @@ export default class BillController extends Controller {
         remark,
         user_id,
       } as Bill);
+      if (!result) {
+        ctx.body = {
+          code: 404,
+          msg: '记录不存在或无权修改',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
       ctx.body = {
         code: 200,
         msg: '请求成功',

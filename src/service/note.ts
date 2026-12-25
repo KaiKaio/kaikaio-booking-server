@@ -59,20 +59,27 @@ export default class NoteService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
+      const updateRow: { content: string; update_time?: number } = {
+        content: params.content,
+      };
+      if (params.update_time !== undefined) {
+        updateRow.update_time = params.update_time;
+      }
       const result = await app.mysql.update(
         'note',
+        updateRow,
         {
-          ...params,
-        },
-        {
-          id: params.id,
-          user_id: params.user_id,
+          where: {
+            id: params.id,
+            user_id: params.user_id,
+          },
         }
       );
       return result;
     } catch (error: any) {
       this.logger.error(error);
-      return null;
+      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 表示未命中（404）
+      throw error;
     }
   }
 }

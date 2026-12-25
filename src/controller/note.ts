@@ -275,7 +275,14 @@ export default class NoteController extends Controller {
         update_time: new Date().getTime(),
         user_id,
       });
-      if (!result) throw new Error();
+      if (!result || result.affectedRows === 0) {
+        ctx.body = {
+          code: 404,
+          msg: '记录不存在或无权修改',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
       ctx.body = {
         code: 200,
         msg: '请求成功',

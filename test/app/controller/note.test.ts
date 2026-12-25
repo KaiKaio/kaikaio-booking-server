@@ -249,5 +249,51 @@ describe('test/app/controller/note.test.ts', () => {
         assert(res.body.msg === '系统错误');
       });
     });
+
+    describe('update() 越权', () => {
+      it('should return 404 and scope where by token user id when note belongs to another user', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let capturedWhere: any;
+        mock(app, 'mysql', {
+          update: async (_table: string, _row: any, option: any) => {
+            capturedWhere = option.where;
+            return { affectedRows: 0 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/note/update')
+          .set('Authorization', token)
+          .send({ id: 5, note: '他人笔记' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 404);
+        assert(res.body.msg === '记录不存在或无权修改');
+        assert.deepEqual(capturedWhere, { id: 5, user_id: 1 });
+      });
+
+      it('should update note successfully', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        mock(app, 'mysql', {
+          update: async () => ({ affectedRows: 1 }),
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/note/update')
+          .set('Authorization', token)
+          .send({ id: 5, note: '我的笔记' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+      });
+    });
   });
 });

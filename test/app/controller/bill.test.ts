@@ -129,7 +129,18 @@ describe('test/app/controller/bill.test.ts', () => {
 
       it('should update bill successfully', async () => {
         const token = createToken(1);
-        mock(app, 'mysql', { update: async () => ({ affectedRows: 1 }) });
+        mock(app, 'mysql', {
+          update: async () => ({ affectedRows: 1 }),
+          get: async () => ({
+            id: 1,
+            user_id: 1,
+            amount: 200,
+            type_id: '1',
+            type_name: 'x',
+            pay_type: '1',
+            date: '2026-03-18 00:00:00',
+          }),
+        });
         const res = await app.httpRequest()
           .post('/api/bill/update')
           .set('Authorization', token)
@@ -342,6 +353,73 @@ describe('test/app/controller/bill.test.ts', () => {
 
         // Clean up
         fs.unlinkSync(tmpFile);
+      });
+    });
+
+    describe('update() 越权', () => {
+      it('should return 404 and scope where by token user id when bill belongs to another user', async () => {
+        const token = createToken(1);
+        let capturedWhere: any;
+        mock(app, 'mysql', {
+          update: async (_table: string, _row: any, option: any) => {
+            capturedWhere = option.where;
+            return { affectedRows: 0 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({
+            id: 999,
+            amount: 10,
+            type_id: 1,
+            type_name: 'x',
+            date: '2026-01-01',
+            pay_type: 1,
+          });
+
+        assert(res.status === 200);
+        assert(res.body.code === 404);
+        assert(res.body.msg === '记录不存在或无权修改');
+        assert.deepEqual(capturedWhere, { id: 999, user_id: 1 });
+      });
+
+      it('should update bill scoped by token user id', async () => {
+        const token = createToken(1);
+        let capturedWhere: any;
+        mock(app, 'mysql', {
+          update: async (_table: string, _row: any, option: any) => {
+            capturedWhere = option.where;
+            return { affectedRows: 1 };
+          },
+          get: async () => ({
+            id: 1,
+            user_id: 1,
+            amount: 10,
+            type_id: 1,
+            type_name: 'x',
+            date: '2026-01-01 00:00:00',
+            pay_type: 1,
+          }),
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({
+            id: 1,
+            amount: 10,
+            type_id: 1,
+            type_name: 'x',
+            date: '2026-01-01',
+            pay_type: 1,
+          });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.data.id === 1);
+        assert.deepEqual(capturedWhere, { id: 1, user_id: 1 });
       });
     });
   });

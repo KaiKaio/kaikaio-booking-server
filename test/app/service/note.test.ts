@@ -180,16 +180,89 @@ describe('test/app/service/note.test.ts', () => {
         assert(result.affectedRows === 0);
       });
 
-      it('should handle errors and return null', async () => {
+      it('should rethrow database errors so controller can return 500', async () => {
         mock(app, 'mysql', {
           update: async () => {
             throw new Error('Database error');
           },
         });
 
-        const result = await ctx.service.note.update({ id: 1, user_id: 1, content: 'Test' });
+        // 异常向上抛（controller 统一回 500）；仅 affectedRows === 0 表示未命中（404）
+        let threw = false;
+        try {
+          await ctx.service.note.update({ id: 1, user_id: 1, content: 'Test' });
+        } catch (e) {
+          threw = true;
+        }
+        assert(threw === true);
+      });
+    });
 
-        assert(result === null);
+    describe('update() 越权回归', () => {
+      it('WHERE 必须同时约束 id 和 user_id，SET 只包含 content/update_time', async () => {
+        let capturedTable: any;
+        let capturedRow: any;
+        let capturedOption: any;
+        mock(app, 'mysql', {
+          update: async (table: string, row: any, option: any) => {
+            capturedTable = table;
+            capturedRow = row;
+            capturedOption = option;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const result = await ctx.service.note.update({
+          id: 5,
+          user_id: 1,
+          content: '更新后的笔记',
+          update_time: 1710000000000,
+        });
+
+        assert(capturedTable === 'note');
+        assert.deepEqual(capturedOption.where, { id: 5, user_id: 1 });
+        assert.deepEqual(Object.keys(capturedRow).sort(), [ 'content', 'update_time' ]);
+        assert.deepEqual(capturedRow, {
+          content: '更新后的笔记',
+          update_time: 1710000000000,
+        });
+        assert(!('id' in capturedRow));
+        assert(!('user_id' in capturedRow));
+        assert(result);
+        assert(result.affectedRows === 1);
+      });
+
+      it('update_time 为 undefined 时不写入 SET', async () => {
+        let capturedRow: any;
+        mock(app, 'mysql', {
+          update: async (_table: string, row: any) => {
+            capturedRow = row;
+            return { affectedRows: 1 };
+          },
+        });
+
+        await ctx.service.note.update({
+          id: 5,
+          user_id: 1,
+          content: '只更新内容',
+        });
+
+        assert.deepEqual(capturedRow, { content: '只更新内容' });
+      });
+
+      it('affectedRows 为 0 时返回 affectedRows === 0', async () => {
+        mock(app, 'mysql', {
+          update: async () => ({ affectedRows: 0 }),
+        });
+
+        const result = await ctx.service.note.update({
+          id: 5,
+          user_id: 1,
+          content: '不存在',
+        });
+
+        assert(result);
+        assert(result.affectedRows === 0);
       });
     });
   });

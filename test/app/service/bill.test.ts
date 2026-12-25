@@ -289,7 +289,7 @@ describe('test/app/service/bill.test.ts', () => {
         assert(result.affectedRows === 1);
       });
 
-      it('should handle errors', async () => {
+      it('should rethrow database errors so controller can return 500', async () => {
         // 模拟数据库更新操作抛出异常
         mock(app, 'mysql', {
           update: async () => {
@@ -297,13 +297,17 @@ describe('test/app/service/bill.test.ts', () => {
           },
         });
 
-        const result = await ctx.service.bill.update({
-          id: 1,
-          user_id: 1,
-        });
-
-        // 验证异常被捕获并返回 null
-        assert(result === null);
+        // 异常向上抛（controller 统一回 500）；仅 affectedRows === 0 才返回 null（404）
+        let threw = false;
+        try {
+          await ctx.service.bill.update({
+            id: 1,
+            user_id: 1,
+          });
+        } catch (e) {
+          threw = true;
+        }
+        assert(threw === true);
       });
     });
 
@@ -447,6 +451,68 @@ describe('test/app/service/bill.test.ts', () => {
 
         assert(result);
         assert(result.affectedRows === 0);
+      });
+    });
+
+    describe('update() 越权回归', () => {
+      it('WHERE 必须同时约束 id 和 user_id，SET 不得包含 id/user_id', async () => {
+        let capturedTable: any;
+        let capturedRow: any;
+        let capturedOption: any;
+        const expectedBill = {
+          id: 2,
+          user_id: 1,
+          amount: '66.00',
+          type_id: 1,
+          type_name: '餐饮',
+          date: '2026-01-02 00:00:00',
+          pay_type: 1,
+        };
+        mock(app, 'mysql', {
+          update: async (table: string, row: any, option: any) => {
+            capturedTable = table;
+            capturedRow = row;
+            capturedOption = option;
+            return { affectedRows: 1 };
+          },
+          get: async () => expectedBill,
+        });
+
+        const result = await ctx.service.bill.update({
+          id: 2,
+          user_id: 1,
+          amount: 66,
+          type_id: 1,
+          type_name: '餐饮',
+          date: '2026-01-02',
+          pay_type: 1,
+          client_local_id: 'local-2',
+        } as any);
+
+        assert(capturedTable === 'bill');
+        assert.deepEqual(capturedOption.where, { id: 2, user_id: 1 });
+        assert(!('id' in capturedRow));
+        assert(!('user_id' in capturedRow));
+        assert(!('client_local_id' in capturedRow));
+        assert.deepEqual(result, expectedBill);
+      });
+
+      it('affectedRows 为 0 时返回 null', async () => {
+        mock(app, 'mysql', {
+          update: async () => ({ affectedRows: 0 }),
+        });
+
+        const result = await ctx.service.bill.update({
+          id: 2,
+          user_id: 1,
+          amount: 66,
+          type_id: 1,
+          type_name: '餐饮',
+          date: '2026-01-02',
+          pay_type: 1,
+        } as any);
+
+        assert(result === null);
       });
     });
   });

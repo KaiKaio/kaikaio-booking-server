@@ -242,21 +242,37 @@ export default class BillService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      await app.mysql.update(
+      const updateRow: Partial<Bill> = {};
+      if (params.amount !== undefined) updateRow.amount = params.amount;
+      if (params.type_id !== undefined) updateRow.type_id = params.type_id;
+      if (params.type_name !== undefined) updateRow.type_name = params.type_name;
+      if (params.date !== undefined) updateRow.date = params.date;
+      if (params.pay_type !== undefined) updateRow.pay_type = params.pay_type;
+      if (params.remark !== undefined) updateRow.remark = params.remark;
+      if (params.create_time !== undefined) updateRow.create_time = params.create_time;
+      if (params.recurring_cfg_id !== undefined) {
+        updateRow.recurring_cfg_id = params.recurring_cfg_id;
+      }
+      if (params.recurring_due_date !== undefined) {
+        updateRow.recurring_due_date = params.recurring_due_date;
+      }
+      const result = await app.mysql.update(
         'bill',
+        updateRow,
         {
-          ...params,
-        },
-        {
-          id: params.id,
-          user_id: params.user_id,
+          where: {
+            id: params.id,
+            user_id: params.user_id,
+          },
         }
       );
+      if (result.affectedRows === 0) return null;
       const bill = await app.mysql.get('bill', { id: params.id, user_id: params.user_id });
       return bill as Bill | null;
     } catch (error: any) {
       this.logger.error('Service - Bill - update - Error:', error.message);
-      return null;
+      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 才返回 null（404）
+      throw error;
     }
   }
 
