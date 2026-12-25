@@ -2,9 +2,10 @@ import { app, mock, assert } from 'egg-mock/bootstrap';
 import rateLimit, { resetRateLimitState } from '../../../src/middleware/rateLimit';
 
 describe('test/app/middleware/rateLimit.test.ts', () => {
-  const originalRateLimit = (app.config as any).rateLimit;
+  let originalRateLimit: any;
 
   beforeEach(() => {
+    originalRateLimit = (app.config as any).rateLimit;
     resetRateLimitState();
   });
 
