@@ -116,6 +116,51 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.code === 200);
         assert(res.body.msg === '请求成功');
       });
+
+      it('should return existing bill on duplicate client_local_id submission', async () => {
+        const token = createToken(1);
+        const existing = {
+          id: 5,
+          user_id: 1,
+          amount: 100,
+          type_id: '1',
+          type_name: '餐饮',
+          pay_type: '1',
+          date: '2026-03-18 00:00:00',
+          remark: '午餐',
+          client_local_id: 'local-dup',
+        };
+        let insertCalled = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('client_local_id = ?')) return [ existing ];
+            return undefined;
+          },
+          insert: async () => {
+            insertCalled++;
+            return { affectedRows: 1, insertId: 99 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({
+            amount: 100,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: '2026-03-18',
+            remark: '午餐',
+            client_local_id: 'local-dup',
+          });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.data.id === 5);
+        assert(res.body.data.client_local_id === 'local-dup');
+        assert.strictEqual(insertCalled, 0);
+      });
     });
 
     describe('detail()', () => {

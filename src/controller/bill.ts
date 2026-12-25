@@ -400,6 +400,7 @@ export default class BillController extends Controller {
         user_id,
         recurring_cfg_id: recurringMatch ? recurringMatch[1] : null,
         recurring_due_date: recurringMatch ? recurringMatch[2] : null,
+        client_local_id: client_local_id || undefined,
       } as Bill);
       if (!result) {
         ctx.body = {

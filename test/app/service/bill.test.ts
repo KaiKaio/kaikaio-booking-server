@@ -215,6 +215,136 @@ describe('test/app/service/bill.test.ts', () => {
         // 断言结果为 null，验证错误是否被正确捕获并处理
         assert(result === null);
       });
+
+      it('should add a bill with client_local_id successfully', async () => {
+        let insertedParams: any = null;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            // 查重未命中；SET NAMES utf8mb4 返回 undefined
+            if (sql.includes('client_local_id = ?')) return [];
+            return undefined;
+          },
+          insert: async (_table: string, params: any) => {
+            insertedParams = params;
+            return { affectedRows: 1, insertId: 11 };
+          },
+          get: async () => ({
+            id: 11,
+            user_id: 1,
+            pay_type: '1',
+            amount: '50.00',
+            date: '2026-01-15',
+            type_id: '1',
+            type_name: '餐饮',
+            remark: '午餐',
+            client_local_id: 'local-1',
+          }),
+        });
+
+        const result = await ctx.service.bill.add({
+          user_id: 1,
+          pay_type: '1',
+          amount: '50.00',
+          date: '2026-01-15',
+          type_id: '1',
+          type_name: '餐饮',
+          remark: '午餐',
+          client_local_id: 'local-1',
+        } as any);
+
+        assert(result);
+        assert(result.id === 11);
+        assert(result.client_local_id === 'local-1');
+        assert(insertedParams);
+        assert(insertedParams.client_local_id === 'local-1');
+      });
+
+      it('should return existing bill when client_local_id duplicates', async () => {
+        const existingBill = {
+          id: 5,
+          user_id: 1,
+          pay_type: '1',
+          amount: '50.00',
+          date: '2026-01-15',
+          type_id: '1',
+          type_name: '餐饮',
+          remark: '午餐',
+          client_local_id: 'local-dup',
+        };
+        let insertCalled = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('client_local_id = ?')) return [ existingBill ];
+            return undefined;
+          },
+          insert: async () => {
+            insertCalled++;
+            return { affectedRows: 1, insertId: 99 };
+          },
+        });
+
+        const result = await ctx.service.bill.add({
+          user_id: 1,
+          pay_type: '1',
+          amount: '50.00',
+          date: '2026-01-15',
+          type_id: '1',
+          type_name: '餐饮',
+          remark: '午餐',
+          client_local_id: 'local-dup',
+        } as any);
+
+        assert(result);
+        assert(result.id === 5);
+        assert(result.client_local_id === 'local-dup');
+        assert.strictEqual(insertCalled, 0);
+      });
+
+      it('should return existing bill when insert throws ER_DUP_ENTRY with client_local_id', async () => {
+        const existingBill = {
+          id: 6,
+          user_id: 1,
+          pay_type: '1',
+          amount: '50.00',
+          date: '2026-01-15',
+          type_id: '1',
+          type_name: '餐饮',
+          remark: '午餐',
+          client_local_id: 'local-race',
+        };
+        let findCount = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('client_local_id = ?')) {
+              findCount++;
+              // 第一次查重未命中，insert 冲突后回查命中
+              return findCount === 1 ? [] : [ existingBill ];
+            }
+            return undefined;
+          },
+          insert: async () => {
+            const err: any = new Error('Duplicate entry');
+            err.code = 'ER_DUP_ENTRY';
+            throw err;
+          },
+        });
+
+        const result = await ctx.service.bill.add({
+          user_id: 1,
+          pay_type: '1',
+          amount: '50.00',
+          date: '2026-01-15',
+          type_id: '1',
+          type_name: '餐饮',
+          remark: '午餐',
+          client_local_id: 'local-race',
+        } as any);
+
+        assert(result);
+        assert(result.id === 6);
+        assert(result.client_local_id === 'local-race');
+        assert.strictEqual(findCount, 2);
+      });
     });
 
     /**

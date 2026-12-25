@@ -182,18 +182,50 @@ export default class BillService extends Service {
     const { app } = this;
     try {
       await app.mysql.query('SET NAMES utf8mb4');
-      const result = await app.mysql.insert('bill', params);
+      // 普通账单幂等：client_local_id 非空时先查重，命中直接返回已存在账单（不新增）
+      if (params.client_local_id) {
+        const existing = await this.findByClientLocalId(params.user_id, params.client_local_id);
+        if (existing) return existing;
+      }
+      // 仅非空时才写入 client_local_id，空/undefined 时保持历史行为
+      const insertParams: Bill = { ...params };
+      if (!insertParams.client_local_id) {
+        delete insertParams.client_local_id;
+      }
+      const result = await app.mysql.insert('bill', insertParams);
       if (result && result.insertId) {
         const bill = await app.mysql.get('bill', { id: result.insertId, user_id: params.user_id });
         return bill as Bill | null;
       }
       return null;
     } catch (error: any) {
+      // client_local_id 唯一键冲突（并发重复提交）：回查并返回已存在账单，实现幂等
+      if (error.code === 'ER_DUP_ENTRY' && params.client_local_id) {
+        return this.findByClientLocalId(params.user_id, params.client_local_id);
+      }
       // 周期账单唯一键冲突（并发重复提交）：返回已存在的账单，实现幂等
       if (error.code === 'ER_DUP_ENTRY' && params.recurring_cfg_id && params.recurring_due_date) {
         return this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date);
       }
       this.logger.error('Service - Bill - add - Error:', error.message);
+      return null;
+    }
+  }
+
+  // 按 (用户, client_local_id) 查重，用于普通账单新增幂等
+  async findByClientLocalId(user_id: string | number, client_local_id: string): Promise<Bill | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    try {
+      const sql = `
+        SELECT * FROM bill
+        WHERE user_id = ? AND client_local_id = ?
+        LIMIT 1
+      `;
+      const result = await app.mysql.query(sql, [ user_id, client_local_id ]);
+      return result && result.length > 0 ? result[0] as Bill : null;
+    } catch (error: any) {
+      this.logger.error('Service - Bill - findByClientLocalId - Error:', error.message);
       return null;
     }
   }
