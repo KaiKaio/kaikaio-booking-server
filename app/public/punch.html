@@ -58,6 +58,11 @@ h1 { text-align: center; font-size: 20px; margin-bottom: 18px; color: #7be3ff; l
   </div>
 
   <div class="field">
+    <label>PUNCH Token（本机可留空）</label>
+    <input id="punchToken" type="password" placeholder="PUNCH_TOKEN" autocomplete="off" />
+  </div>
+
+  <div class="field">
     <label>Probe Strategy</label>
     <div class="auto-value" id="strategyDisplay">Loading...</div>
   </div>
@@ -100,6 +105,22 @@ const logs = document.getElementById('logs');
 let ws = null;
 let wsReady = false; // 标记 WebSocket 是否已就绪
 let pendingStart = false; // 防止重复点击
+let wsAuthFailed = false; // 鉴权失败后停止自动重连，避免 401 刷日志
+
+// token 持久化
+const tokenInput = document.getElementById('punchToken');
+tokenInput.value = localStorage.getItem('punchToken') || '';
+tokenInput.addEventListener('input', () => {
+  localStorage.setItem('punchToken', tokenInput.value);
+  if (wsAuthFailed) { wsAuthFailed = false; connectWs(); }
+});
+function getToken() { return tokenInput.value.trim(); }
+function punchHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const t = getToken();
+  if (t) h['x-punch-token'] = t;
+  return h;
+}
 
 // 节点数据缓存，包含探测策略信息
 let nodesData = [];
@@ -136,9 +157,26 @@ function updateStrategyDisplay() {
   }
 }
 
-function connectWs() {
+async function acquireTicket() {
+  try {
+    const res = await fetch('/api/punch/ws-ticket', { headers: punchHeaders() });
+    if (!res.ok) return null;
+    const d = await res.json();
+    return d && d.data && d.data.ticket;
+  } catch { return null; }
+}
+
+async function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(proto + '//' + location.host + '/ws');
+  const ticket = await acquireTicket();
+  if (!ticket) {
+    wsAuthFailed = true;
+    updateWsIndicator('disconnected');
+    statusText.textContent = '需要有效的 PUNCH_TOKEN';
+    addLog(new Date().toLocaleTimeString(), 'WebSocket 未连接：鉴权失败（请设置 PUNCH Token）');
+    return;
+  }
+  ws = new WebSocket(proto + '//' + location.host + '/ws?ticket=' + encodeURIComponent(ticket));
   updateWsIndicator('connecting');
 
   ws.onopen = function() {
@@ -163,6 +201,7 @@ function connectWs() {
   ws.onclose = function() {
     wsReady = false;
     updateWsIndicator('disconnected');
+    if (wsAuthFailed) return;
     setTimeout(connectWs, 3000);
   };
 
@@ -173,14 +212,26 @@ function connectWs() {
 }
 
 function fetchInitialStatus() {
-  fetch('/api/punch/status').then(r => r.json()).then(d => {
+  fetch('/api/punch/status', { headers: punchHeaders() }).then(r => {
+    if (r.status === 401) {
+      statusText.textContent = '需要有效的 PUNCH_TOKEN';
+      return null;
+    }
+    return r.json();
+  }).then(d => {
+    if (!d) return;
     statusText.textContent = d.status;
     setRunning(d.status !== 'Idle');
   }).catch(() => {});
 }
 
 async function loadNodes() {
-  const res = await fetch('/api/nodes');
+  const res = await fetch('/api/nodes', { headers: punchHeaders() });
+  if (res.status === 401) {
+    statusText.textContent = '需要有效的 PUNCH_TOKEN';
+    nodeSelect.disabled = true;
+    return;
+  }
   const data = await res.json();
   nodesData = data;
   nodeSelect.innerHTML = '';
@@ -206,7 +257,7 @@ btnStart.addEventListener('click', async () => {
   };
   const res = await fetch('/api/punch/start', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: punchHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   const data = await res.json();
@@ -221,7 +272,7 @@ btnStart.addEventListener('click', async () => {
 });
 
 btnStop.addEventListener('click', async () => {
-  await fetch('/api/punch/stop', { method: 'POST' });
+  await fetch('/api/punch/stop', { method: 'POST', headers: punchHeaders() });
   setRunning(false);
   statusText.textContent = 'Idle';
 });

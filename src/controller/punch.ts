@@ -28,4 +28,16 @@ export default class PunchController extends Controller {
     const { ctx } = this;
     ctx.body = { status: ctx.service.punch.getStatus() };
   }
+
+  async wsTicket() {
+    const { ctx } = this;
+    const store = (this.app as any).punchWsTickets;
+    if (!store) {
+      ctx.status = 503;
+      ctx.body = { code: 503, msg: 'ticket store unavailable' };
+      return;
+    }
+    const ticket = store.issue();
+    ctx.body = { code: 200, msg: 'success', data: { ticket, ttl: 60 } };
+  }
 }

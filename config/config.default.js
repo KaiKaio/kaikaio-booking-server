@@ -45,8 +45,16 @@ module.exports = appInfo => {
   config.middleware = [ 'apiLogger' ];
 
   config.apiLogger = {
-    excludePaths: [ '/', '/health', '/favicon.ico', '/ws', '/api/nodes', '/api/punch/start', '/api/punch/stop', '/api/punch/status' ],
+    excludePaths: [ '/', '/health', '/favicon.ico' ],
     sampleRate: 1,
+  };
+
+  // Punch 内网探测工具鉴权：PUNCH_TOKEN 为共享密钥（≥32 位随机，经环境变量注入）。
+  // 未设置时仅本机回环地址可访问 /api/punch*、/api/nodes、/ws。
+  // PUNCH_ALLOW_LOOPBACK=false 可关闭回环豁免（仅认 token）。
+  config.punch = {
+    token: process.env.PUNCH_TOKEN || '',
+    allowLoopback: process.env.PUNCH_ALLOW_LOOPBACK !== 'false',
   };
 
   config.jwt = {
@@ -111,7 +119,8 @@ module.exports = appInfo => {
     listen: {
       path: '',
       port: Number(process.env.PORT) || 7009,
-      hostname: '0.0.0.0',
+      // 生产建议绑定 ZeroTier 网卡 IP 收窄暴露面
+      hostname: process.env.BIND_HOST || '0.0.0.0',
     },
   };
 

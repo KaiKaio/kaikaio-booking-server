@@ -5,12 +5,14 @@
 import 'egg';
 import ExportApiLogger from '../../../src/middleware/apiLogger';
 import ExportJwtErr from '../../../src/middleware/jwtErr';
+import ExportPunchGuard from '../../../src/middleware/punchGuard';
 import ExportSwagger from '../../../src/middleware/swagger';
 
 declare module 'egg' {
   interface IMiddleware {
     apiLogger: typeof ExportApiLogger;
     jwtErr: typeof ExportJwtErr;
+    punchGuard: typeof ExportPunchGuard;
     swagger: typeof ExportSwagger;
   }
 }

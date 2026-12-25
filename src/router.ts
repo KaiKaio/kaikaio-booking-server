@@ -3,6 +3,7 @@ import { Application } from 'egg';
 export default (app: Application): void => {
   const { router, controller, middleware } = app;
   const _jwt = middleware.jwtErr({ secret: app.config.jwt.secret });
+  const _punch = middleware.punchGuard();
 
   // 初始化 Swagger API 文档
   require('./middleware/swagger').default(app);
@@ -63,8 +64,9 @@ export default (app: Application): void => {
 
   // ZeroTier Punch
   router.get('/punch-local-network', controller.punch.index);
-  router.get('/api/nodes', controller.punch.nodes);
-  router.post('/api/punch/start', controller.punch.start);
-  router.post('/api/punch/stop', controller.punch.stop);
-  router.get('/api/punch/status', controller.punch.status);
+  router.get('/api/nodes', _punch, controller.punch.nodes);
+  router.post('/api/punch/start', _punch, controller.punch.start);
+  router.post('/api/punch/stop', _punch, controller.punch.stop);
+  router.get('/api/punch/status', _punch, controller.punch.status);
+  router.get('/api/punch/ws-ticket', _punch, controller.punch.wsTicket);
 };

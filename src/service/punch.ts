@@ -1,6 +1,7 @@
 import { Service } from 'egg';
 import nodes from '../config/nodes';
 import net from 'node:net';
+import { TicketStore } from '../utils/punchAuth';
 
 type ProbeConfig =
   | { type: 'tcp'; port: number }
@@ -10,20 +11,26 @@ interface PunchTask {
   running: boolean;
   nodeId: string;
   ip: string;
+  name: string;
   probe: ProbeConfig;
   tryCount: number;
+  taskId: number;
 }
 
 interface AppWithPunch {
   punchTask: PunchTask | null;
+  punchTaskId: number;
   punchWsClients: Set<any>;
+  punchWsTickets: TicketStore | null;
 }
 
 
+/* eslint-disable no-unused-vars */
 abstract class ProbeStrategy {
   abstract probe(ip: string, config: ProbeConfig): Promise<boolean>;
   abstract label(config: ProbeConfig): string;
 }
+/* eslint-enable no-unused-vars */
 
 /**
  * TCP 端口探测策略
@@ -86,12 +93,9 @@ export default class PunchService extends Service {
 
   getStatus() {
     const task = this.appPunch.punchTask;
-    if (!task) return 'Idle';
-    if (task.running) {
-      const strategy = getStrategy(task.probe.type);
-      return `Punching ${task.ip} [${strategy.label(task.probe)}] (Try #${task.tryCount})`;
-    }
-    return 'Idle';
+    if (!task || !task.running) return 'Idle';
+    const strategy = getStrategy(task.probe.type);
+    return `Punching ${task.name} [${strategy.label(task.probe)}] (Try #${task.tryCount})`;
   }
 
   private broadcast(message: string) {
@@ -117,21 +121,33 @@ export default class PunchService extends Service {
       return { success: false, msg: '设备不存在' };
     }
 
-    const interval = retryInterval || 1000;
-    const totalTimeout = timeout || 60;
+    const interval = retryInterval ?? 1000;
+    const totalTimeout = timeout ?? 60;
+    if (!Number.isInteger(interval) || interval < 100 || interval > 10000) {
+      return { success: false, msg: 'retryInterval 必须是 100~10000 的整数（毫秒）' };
+    }
+    if (!Number.isInteger(totalTimeout) || totalTimeout < 5 || totalTimeout > 600) {
+      return { success: false, msg: 'timeout 必须是 5~600 的整数（秒）' };
+    }
 
-    this.appPunch.punchTask = {
+    const app = this.appPunch;
+    app.punchTaskId = (app.punchTaskId || 0) + 1;
+    const taskId = app.punchTaskId;
+
+    app.punchTask = {
       running: true,
       nodeId,
       ip: node.ip,
+      name: node.name,
       probe: node.probe,
       tryCount: 0,
+      taskId,
     };
 
     const strategy = getStrategy(node.probe.type);
     this.broadcast(`Task Started\nTarget: ${node.name}\nStrategy: ${strategy.label(node.probe)}`);
 
-    this.runLoop(node.ip, node.probe, interval, totalTimeout);
+    this.runLoop(node.ip, node.probe, interval, totalTimeout, taskId);
 
     return { success: true };
   }
@@ -145,14 +161,16 @@ export default class PunchService extends Service {
     }
   }
 
-  private async runLoop(ip: string, probe: ProbeConfig, interval: number, totalTimeout: number) {
+  private async runLoop(ip: string, probe: ProbeConfig, interval: number, totalTimeout: number, taskId: number) {
     const startTime = Date.now();
     const app = this.app as any;
     const strategy = getStrategy(probe.type);
 
+    // 循环由任务状态（running / taskId）与超时条件退出，非常量条件
+    // eslint-disable-next-line no-constant-condition
     while (true) {
       const currentTask: PunchTask | null = app.punchTask;
-      if (!currentTask || !currentTask.running) return;
+      if (!currentTask || !currentTask.running || currentTask.taskId !== taskId) return;
 
       if (Date.now() - startTime > totalTimeout * 1000) {
         currentTask.running = false;
