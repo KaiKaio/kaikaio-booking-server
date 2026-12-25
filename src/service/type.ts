@@ -54,7 +54,7 @@ export default class TypeService extends Service {
       return result;
     } catch (error: any) {
       this.logger.error('Service - Type - add - Error:', error.message);
-      return null;
+      throw error;
     }
   }
 
@@ -80,7 +80,7 @@ export default class TypeService extends Service {
       }
     } catch (error: any) {
       this.logger.error('Service - Type - update - Error:', error.message);
-      return null;
+      throw error;
     }
   }
 
@@ -107,7 +107,7 @@ export default class TypeService extends Service {
       }
     } catch (error: any) {
       this.logger.error('Service - Type - delete - Error:', error.message);
-      return null;
+      throw error;
     }
   }
 

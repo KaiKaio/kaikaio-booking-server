@@ -84,12 +84,15 @@ export default class TypeController extends Controller {
    *         description: 类型ID不能为空
    *       404:
    *         description: 类型不存在
+   *       500:
+   *         description: 系统错误
    */
   async detail(): Promise<void> {
     const { ctx, app } = this;
     const { id } = ctx.query as { id?: string };
 
     if (!id) {
+      ctx.status = 400;
       ctx.body = {
         code: 400,
         msg: '类型ID不能为空',
@@ -106,6 +109,7 @@ export default class TypeController extends Controller {
 
       const detail = await ctx.service.type.detail(parseInt(id), user_id);
       if (!detail) {
+        ctx.status = 404;
         ctx.body = {
           code: 404,
           msg: '类型不存在',
@@ -120,6 +124,7 @@ export default class TypeController extends Controller {
         data: detail,
       };
     } catch (error) {
+      ctx.status = 500;
       ctx.body = {
         code: 500,
         msg: '系统错误',
@@ -175,12 +180,17 @@ export default class TypeController extends Controller {
    *                   properties:
    *                     id:
    *                       type: integer
+   *       400:
+   *         description: 类型名称和类型不能为空
+   *       500:
+   *         description: 系统错误
    */
   async add(): Promise<void> {
     const { ctx, app } = this;
     const { name, type, icon } = ctx.request.body as { name: string; type: number; icon?: string };
 
     if (!name || !type) {
+      ctx.status = 400;
       ctx.body = {
         code: 400,
         msg: '类型名称和类型不能为空',
@@ -204,6 +214,7 @@ export default class TypeController extends Controller {
 
       const result = await ctx.service.type.add(params);
       if (!result) {
+        ctx.status = 500;
         ctx.body = {
           code: 500,
           msg: '添加失败',
@@ -218,6 +229,7 @@ export default class TypeController extends Controller {
         data: { id: result.insertId },
       };
     } catch (error) {
+      ctx.status = 500;
       ctx.body = {
         code: 500,
         msg: '系统错误',
@@ -265,12 +277,19 @@ export default class TypeController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 参数不完整
+   *       404:
+   *         description: 类型不存在
+   *       500:
+   *         description: 系统错误
    */
   async update(): Promise<void> {
     const { ctx, app } = this;
     const { id, name, type, icon } = ctx.request.body as { id: number; name: string; type: number; icon?: string };
 
     if (!id || !name || !type) {
+      ctx.status = 400;
       ctx.body = {
         code: 400,
         msg: '参数不完整',
@@ -288,6 +307,7 @@ export default class TypeController extends Controller {
       // 检查类型是否存在且属于当前用户
       const detail = await ctx.service.type.detail(id, user_id);
       if (!detail) {
+        ctx.status = 404;
         ctx.body = {
           code: 404,
           msg: '类型不存在',
@@ -305,9 +325,19 @@ export default class TypeController extends Controller {
       };
 
       const result = await ctx.service.type.update(params);
-      if (!result || result.affectedRows === 0) {
+      if (!result) {
+        ctx.status = 500;
         ctx.body = {
           code: 500,
+          msg: '更新失败',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+      if (result.affectedRows === 0) {
+        ctx.status = 404;
+        ctx.body = {
+          code: 404,
           msg: '更新失败',
           data: null,
         } as ApiResponse;
@@ -320,6 +350,7 @@ export default class TypeController extends Controller {
         data: null,
       };
     } catch (error) {
+      ctx.status = 500;
       ctx.body = {
         code: 500,
         msg: '系统错误',
@@ -355,12 +386,19 @@ export default class TypeController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 类型ID不能为空
+   *       404:
+   *         description: 类型不存在
+   *       500:
+   *         description: 系统错误
    */
   async delete(): Promise<void> {
     const { ctx, app } = this;
     const { id } = ctx.request.body as { id: number };
 
     if (!id) {
+      ctx.status = 400;
       ctx.body = {
         code: 400,
         msg: '类型ID不能为空',
@@ -378,6 +416,7 @@ export default class TypeController extends Controller {
       // 检查类型是否存在且属于当前用户
       const detail = await ctx.service.type.detail(id, user_id);
       if (!detail) {
+        ctx.status = 404;
         ctx.body = {
           code: 404,
           msg: '类型不存在',
@@ -387,9 +426,19 @@ export default class TypeController extends Controller {
       }
 
       const result = await ctx.service.type.delete(id, user_id);
-      if (!result || result.affectedRows === 0) {
+      if (!result) {
+        ctx.status = 500;
         ctx.body = {
           code: 500,
+          msg: '删除失败',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+      if (result.affectedRows === 0) {
+        ctx.status = 404;
+        ctx.body = {
+          code: 404,
           msg: '删除失败',
           data: null,
         } as ApiResponse;
@@ -402,6 +451,7 @@ export default class TypeController extends Controller {
         data: null,
       };
     } catch (error) {
+      ctx.status = 500;
       ctx.body = {
         code: 500,
         msg: '系统错误',

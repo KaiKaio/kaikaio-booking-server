@@ -108,7 +108,7 @@ describe('test/app/service/type.test.ts', () => {
         assert.strictEqual(rolledBack, 0);
       });
 
-      it('should rollback and return null when bill sync fails', async () => {
+      it('should rollback and rethrow when bill sync fails', async () => {
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
@@ -123,15 +123,21 @@ describe('test/app/service/type.test.ts', () => {
           beginTransaction: async () => fakeConn,
         });
 
-        const result = await ctx.service.type.update({
-          id: 5,
-          name: '新餐饮',
-          type: '1',
-          icon: 'icon-new',
-          user_id: 1,
-        } as any);
+        let caught: any;
+        try {
+          await ctx.service.type.update({
+            id: 5,
+            name: '新餐饮',
+            type: '1',
+            icon: 'icon-new',
+            user_id: 1,
+          } as any);
+        } catch (e) {
+          caught = e;
+        }
 
-        assert.strictEqual(result, null);
+        assert(caught);
+        assert.strictEqual(caught.message, 'bill sync failed');
         assert.strictEqual(committed, 0);
         assert.strictEqual(rolledBack, 1);
       });
