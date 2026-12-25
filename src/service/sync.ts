@@ -85,99 +85,145 @@ export default class SyncService extends Service {
   } | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const keyOf = (type: string, configId: string) => `${type}\u0000${configId}`;
 
-    // 各类型现有未删除条数（用于上限校验）
-    const typeCounts: Record<string, number> = {};
     try {
-      const countRows = await app.mysql.query(
-        'SELECT type, COUNT(*) AS cnt FROM config_sync WHERE user_id = ? AND deleted = 0 GROUP BY type',
-        [ user_id ]
-      );
-      countRows.forEach((row: any) => {
-        typeCounts[row.type] = Number(row.cnt);
-      });
-    } catch (error: any) {
-      this.logger.error('Service - Sync - push - count - Error:', error.message);
-      return null;
-    }
-
-    const results: any[] = [];
-    try {
-      for (const item of items) {
-        const { type, id: config_id, payload, deleted, updated_at } = item;
-
-        const existing: SyncRow[] = await app.mysql.query(
-          'SELECT payload, deleted, updated_at, rev FROM config_sync WHERE user_id = ? AND type = ? AND config_id = ?',
-          [ user_id, type, config_id ]
+      const tx = await app.mysql.beginTransaction();
+      try {
+        // 各类型现有未删除条数（用于上限校验）
+        const typeCounts: Record<string, number> = {};
+        const countRows = await tx.query(
+          'SELECT type, COUNT(*) AS cnt FROM config_sync WHERE user_id = ? AND deleted = 0 GROUP BY type',
+          [ user_id ]
         );
+        countRows.forEach((row: any) => {
+          typeCounts[row.type] = Number(row.cnt);
+        });
 
-        // LWW：库中版本更新则拒绝
-        if (existing.length > 0 && Number(existing[0].updated_at) > updated_at) {
-          results.push({
-            type,
-            id: config_id,
-            accepted: false,
-            updatedAt: Number(existing[0].updated_at),
-            rev: Number(existing[0].rev) || 0,
+        // 同一请求内重复 (type, config_id) 去重后拼接 IN 元组参数
+        const pairParams: Array<string | number> = [];
+        const seenKeys = new Set<string>();
+        for (const item of items) {
+          const key = keyOf(item.type, item.id);
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            pairParams.push(item.type, item.id);
+          }
+        }
+        const tupleSql = Array.from({ length: pairParams.length / 2 }, () => '(?, ?)').join(', ');
+
+        // 批量锁定本次涉及的现有记录（FOR UPDATE）
+        const existingMap = new Map<string, any>();
+        if (pairParams.length > 0) {
+          const existingRows: any[] = await tx.query(
+            `SELECT type, config_id, payload, deleted, updated_at, rev FROM config_sync WHERE user_id = ? AND (type, config_id) IN (${tupleSql}) FOR UPDATE`,
+            [ user_id, ...pairParams ]
+          );
+          existingRows.forEach(row => {
+            existingMap.set(keyOf(row.type, row.config_id), {
+              deleted: row.deleted,
+              updated_at: row.updated_at,
+            });
           });
-          continue;
         }
 
-        // 新增条目（非软删）超出类型条数上限则拒绝
-        const isNew = existing.length === 0;
-        if (isNew && !deleted && (typeCounts[type] || 0) >= TYPE_LIMITS[type]) {
+        const results: any[] = [];
+        const limitRejectedIdx = new Set<number>();
+        const upsertParams: any[] = [];
+        let upsertCount = 0;
+
+        // 在内存中按请求顺序模拟逐条决策，同批重复 key 以前序处理后的状态为准
+        for (const item of items) {
+          const { type, id: config_id, payload, deleted, updated_at } = item;
+          const key = keyOf(type, config_id);
+          const existing = existingMap.get(key);
+
+          // LWW：库中版本更新则拒绝
+          if (existing && Number(existing.updated_at) > updated_at) {
+            results.push({
+              type,
+              id: config_id,
+              accepted: false,
+              updatedAt: Number(existing.updated_at),
+              rev: 0,
+            });
+            continue;
+          }
+
+          // 新增条目（非软删）超出类型条数上限则拒绝
+          const isNew = !existing;
+          if (isNew && !deleted && (typeCounts[type] || 0) >= TYPE_LIMITS[type]) {
+            limitRejectedIdx.add(results.length);
+            results.push({
+              type,
+              id: config_id,
+              accepted: false,
+              updatedAt: updated_at,
+              rev: 0,
+            });
+            continue;
+          }
+
+          const payloadStr = payload === undefined || payload === null ? null : JSON.stringify(payload);
+          const deletedFlag = deleted ? 1 : 0;
+          upsertParams.push(user_id, type, config_id, payloadStr, deletedFlag, updated_at);
+          upsertCount++;
+
+          if (isNew) {
+            typeCounts[type] = (typeCounts[type] || 0) + (deletedFlag ? 0 : 1);
+            existingMap.set(key, { deleted: deletedFlag, updated_at });
+          } else {
+            // 软删转正/转正转软删时同步修正计数
+            const wasDeleted = Number(existing.deleted) === 1;
+            if (wasDeleted && !deletedFlag) typeCounts[type] = (typeCounts[type] || 0) + 1;
+            if (!wasDeleted && deletedFlag) typeCounts[type] = Math.max((typeCounts[type] || 0) - 1, 0);
+            existing.deleted = deletedFlag;
+            existing.updated_at = updated_at;
+          }
+
           results.push({
             type,
             id: config_id,
-            accepted: false,
+            accepted: true,
             updatedAt: updated_at,
             rev: 0,
           });
-          continue;
         }
 
-        const payloadStr = payload === undefined || payload === null ? null : JSON.stringify(payload);
-        const deletedFlag = deleted ? 1 : 0;
-
-        if (isNew) {
-          await app.mysql.insert('config_sync', {
-            user_id,
-            type,
-            config_id,
-            payload: payloadStr,
-            deleted: deletedFlag,
-            updated_at,
-          });
-          typeCounts[type] = (typeCounts[type] || 0) + (deletedFlag ? 0 : 1);
-        } else {
-          // 软删转正/转正转软删时同步修正计数
-          const wasDeleted = Number(existing[0].deleted) === 1;
-          await app.mysql.query(
-            'UPDATE config_sync SET payload = ?, deleted = ?, updated_at = ? WHERE user_id = ? AND type = ? AND config_id = ?',
-            [ payloadStr, deletedFlag, updated_at, user_id, type, config_id ]
+        // 合并全部 accepted 条目为一条多值 upsert（不手工指定 rev，由 AUTO_INCREMENT 分配）
+        if (upsertCount > 0) {
+          const valuesSql = Array.from({ length: upsertCount }, () => '(?, ?, ?, ?, ?, ?)').join(', ');
+          await tx.query(
+            `INSERT INTO config_sync (user_id, type, config_id, payload, deleted, updated_at) VALUES ${valuesSql} ON DUPLICATE KEY UPDATE payload = VALUES(payload), deleted = VALUES(deleted), updated_at = VALUES(updated_at)`,
+            upsertParams
           );
-          if (wasDeleted && !deletedFlag) typeCounts[type] = (typeCounts[type] || 0) + 1;
-          if (!wasDeleted && deletedFlag) typeCounts[type] = Math.max((typeCounts[type] || 0) - 1, 0);
         }
 
-        // insert/update 均不返回 rev，补查一次取回服务端分配的自增序列
-        const revRows: Array<{ rev: number | string }> = await app.mysql.query(
-          'SELECT rev FROM config_sync WHERE user_id = ? AND type = ? AND config_id = ?',
-          [ user_id, type, config_id ]
-        );
-        const rev = revRows.length > 0 ? Number(revRows[0].rev) : 0;
+        // 批量取回本次涉及的所有 key 的 rev（含 LWW 拒绝项，保持旧语义）
+        if (pairParams.length > 0) {
+          const revRows: any[] = await tx.query(
+            `SELECT type, config_id, rev FROM config_sync WHERE user_id = ? AND (type, config_id) IN (${tupleSql})`,
+            [ user_id, ...pairParams ]
+          );
+          const revMap = new Map<string, number>();
+          revRows.forEach(row => {
+            revMap.set(keyOf(row.type, row.config_id), Number(row.rev));
+          });
+          results.forEach((r, idx) => {
+            if (!limitRejectedIdx.has(idx)) {
+              r.rev = revMap.get(keyOf(r.type, r.id)) ?? 0;
+            }
+          });
+        }
 
-        results.push({
-          type,
-          id: config_id,
-          accepted: true,
-          updatedAt: updated_at,
-          rev,
-        });
+        const cursor = results.reduce((max, r) => Math.max(max, Number(r.rev) || 0), 0);
+        await tx.commit();
+        // serverTime 已废弃，仅为兼容旧客户端保留；下次 pull 应传 cursor
+        return { serverTime: Date.now(), cursor, results };
+      } catch (e) {
+        await tx.rollback();
+        throw e;
       }
-      const cursor = results.reduce((max, r) => Math.max(max, Number(r.rev) || 0), 0);
-      // serverTime 已废弃，仅为兼容旧客户端保留；下次 pull 应传 cursor
-      return { serverTime: Date.now(), cursor, results };
     } catch (error: any) {
       this.logger.error('Service - Sync - push - Error:', error.message);
       return null;
