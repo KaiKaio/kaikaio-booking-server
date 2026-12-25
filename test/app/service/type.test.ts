@@ -68,5 +68,109 @@ describe('test/app/service/type.test.ts', () => {
         assert(result === null);
       });
     });
+
+    /**
+     * 测试 update 方法：改名时同步历史账单快照
+     */
+    describe('update()', () => {
+      it('should update type and sync bill type_name in same transaction', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        let committed = 0;
+        let rolledBack = 0;
+        const fakeConn = {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('UPDATE type')) return { affectedRows: 1 };
+            return { affectedRows: 2 };
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.type.update({
+          id: 5,
+          name: '新餐饮',
+          type: '1',
+          icon: 'icon-new',
+          user_id: 1,
+        } as any);
+
+        assert(result);
+        assert.strictEqual((result as any).affectedRows, 1);
+        assert.strictEqual(calls.length, 2);
+        assert(calls[0].sql.includes('UPDATE type SET name = ?'));
+        assert(calls[1].sql.includes('UPDATE bill SET type_name = ?'));
+        assert.deepEqual(calls[1].params, [ '新餐饮', 1, 5 ]);
+        assert.strictEqual(committed, 1);
+        assert.strictEqual(rolledBack, 0);
+      });
+
+      it('should rollback and return null when bill sync fails', async () => {
+        let committed = 0;
+        let rolledBack = 0;
+        const fakeConn = {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE type')) return { affectedRows: 1 };
+            throw new Error('bill sync failed');
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.type.update({
+          id: 5,
+          name: '新餐饮',
+          type: '1',
+          icon: 'icon-new',
+          user_id: 1,
+        } as any);
+
+        assert.strictEqual(result, null);
+        assert.strictEqual(committed, 0);
+        assert.strictEqual(rolledBack, 1);
+      });
+    });
+
+    /**
+     * 测试 delete 方法：软删分类时清理分类预算
+     */
+    describe('delete()', () => {
+      it('should soft delete type and delete category budget in same transaction', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        let committed = 0;
+        let rolledBack = 0;
+        const fakeConn = {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('UPDATE type')) return { affectedRows: 1 };
+            return { affectedRows: 1 };
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.type.delete(5, '1');
+
+        assert(result);
+        assert.strictEqual((result as any).affectedRows, 1);
+        assert.strictEqual(calls.length, 2);
+        assert(calls[0].sql.includes('UPDATE type SET is_delete = 1'));
+        assert(calls[1].sql.includes('DELETE FROM budget'));
+        assert(calls[1].sql.includes("scope = 'category'"));
+        assert(calls[1].sql.includes('category_id = ?'));
+        assert.deepEqual(calls[1].params, [ '1', 5 ]);
+        assert.strictEqual(committed, 1);
+        assert.strictEqual(rolledBack, 0);
+      });
+    });
   });
 });

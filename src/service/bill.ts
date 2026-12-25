@@ -72,12 +72,15 @@ export default class BillService extends Service {
     whereConditions.push('date BETWEEN ? AND ?');
     params.push(startStr, endStr);
 
-    // 构建主查询 SQL
+    // 构建主查询 SQL（LEFT JOIN type 取当前分类名，快照 type_name 仅作兜底）
+    const mainWhereConditions = whereConditions.map(condition => `b.${condition}`);
     let sql = `
-      SELECT id, pay_type, amount, date, type_id, type_name, remark
-      FROM bill
-      WHERE ${whereConditions.join(' AND ')}
-      ORDER BY UNIX_TIMESTAMP(date) ${safeOrderBy}, id DESC
+      SELECT b.id, b.pay_type, b.amount, b.date, b.type_id,
+             COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name, b.remark
+      FROM bill b
+      LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
+      WHERE ${mainWhereConditions.join(' AND ')}
+      ORDER BY UNIX_TIMESTAMP(b.date) ${safeOrderBy}, b.id DESC
     `;
 
     if (!isAll) {

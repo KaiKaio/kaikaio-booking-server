@@ -44,6 +44,33 @@ describe('test/app/controller/bill.test.ts', () => {
           .query({ start: '2026-01-01', end: '2026-12-31', page: 1 });
         assert(res.status === 401);
       });
+
+      it('should return joined current type_name for bill list', async () => {
+        const token = createToken(1);
+        let mainSql = '';
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('SELECT COUNT(*)')) return [{ 'COUNT(*)': 1 }];
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 1) return [{ 'SUM(amount)': 50 }];
+            if (sql.includes('SUM(amount)') && params[params.length - 1] === 2) return [{ 'SUM(amount)': 0 }];
+            if (sql.includes('LEFT JOIN type')) {
+              mainSql = sql;
+              return [
+                { id: 1, pay_type: '1', amount: 50, date: '2026-03-01', type_id: '1', type_name: '餐饮新名', remark: '午餐' },
+              ];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-12-31', page: 1, page_size: 10 });
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(mainSql.includes('LEFT JOIN type'));
+        assert.strictEqual(res.body.data.list[0].bills[0].type_name, '餐饮新名');
+      });
     });
 
     describe('getEarliestItemDate()', () => {

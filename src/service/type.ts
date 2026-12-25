@@ -63,9 +63,21 @@ export default class TypeService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      const sql = 'UPDATE type SET name = ?, type = ?, icon = ? WHERE id = ? AND user_id = ? AND is_delete = 0';
-      const result = await app.mysql.query(sql, [ params.name, params.type, params.icon, params.id, params.user_id ]);
-      return result as unknown as MysqlResult;
+      const tx = await app.mysql.beginTransaction();
+      try {
+        const sql = 'UPDATE type SET name = ?, type = ?, icon = ? WHERE id = ? AND user_id = ? AND is_delete = 0';
+        const result = await tx.query(sql, [ params.name, params.type, params.icon, params.id, params.user_id ]);
+        // 同步历史账单上的分类名快照
+        await tx.query(
+          'UPDATE bill SET type_name = ? WHERE user_id = ? AND type_id = ?',
+          [ params.name, params.user_id, params.id ]
+        );
+        await tx.commit();
+        return result as unknown as MysqlResult;
+      } catch (e) {
+        await tx.rollback();
+        throw e;
+      }
     } catch (error: any) {
       this.logger.error('Service - Type - update - Error:', error.message);
       return null;
@@ -77,10 +89,22 @@ export default class TypeService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      // 使用软删除，设置 is_delete = 1
-      const sql = 'UPDATE type SET is_delete = 1 WHERE id = ? AND user_id = ? AND is_delete = 0';
-      const result = await app.mysql.query(sql, [ id, user_id ]);
-      return result as unknown as MysqlResult;
+      const tx = await app.mysql.beginTransaction();
+      try {
+        // 使用软删除，设置 is_delete = 1
+        const sql = 'UPDATE type SET is_delete = 1 WHERE id = ? AND user_id = ? AND is_delete = 0';
+        const result = await tx.query(sql, [ id, user_id ]);
+        // 同步清理该分类的预算配置
+        await tx.query(
+          "DELETE FROM budget WHERE user_id = ? AND scope = 'category' AND category_id = ?",
+          [ user_id, id ]
+        );
+        await tx.commit();
+        return result as unknown as MysqlResult;
+      } catch (e) {
+        await tx.rollback();
+        throw e;
+      }
     } catch (error: any) {
       this.logger.error('Service - Type - delete - Error:', error.message);
       return null;
