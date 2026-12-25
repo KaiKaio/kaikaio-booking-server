@@ -1,6 +1,7 @@
 import { Controller } from 'egg';
 import { User, ApiResponse } from '../types';
 import { getUploadUserId, processUploadFile, UploadError } from '../utils/upload';
+import { verifyAccessToken } from '../utils/jwt';
 
 const defaultAvatar = 'http://s.yezgea02.com/1615973940679/WeChat77d6d2ac093e24b8013f40d1f2fa98a2.png';
 
@@ -476,7 +477,10 @@ export default class UserController extends Controller {
     const { ctx, app } = this;
     const { authorization } = ctx.request.header;
     try {
-      app.jwt.verify(authorization as string, app.config.jwt.secret);
+      verifyAccessToken(authorization as string, app.config.jwt.secret, {
+        issuer: app.config.jwt.verify?.issuer,
+        audience: app.config.jwt.verify?.audience,
+      });
       ctx.body = {
         code: 200,
       };

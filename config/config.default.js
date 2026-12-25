@@ -127,12 +127,26 @@ module.exports = appInfo => {
     allowLoopback: process.env.PUNCH_ALLOW_LOOPBACK !== 'false',
   };
 
+  const jwtIssuer = envValue('JWT_ISSUER');
+  const jwtAudience = envValue('JWT_AUDIENCE');
+
   config.jwt = {
     // secret: 'Kaikaio',
     secret: public_key,
     sign: { // jwt.sign(***,***,[options,***])方法中，options的默认设置可以在这里配置；
+      // 固定 RS256，避免签发端使用 HS256/none 等可降级算法
+      algorithm: 'RS256',
       // 过期时间8小时
       expiresIn: 8 * (60 * 60), // 多少s后过期。actionToken.js中,jwt.sing(plyload,secret,{expiresIn:number})会被合并，调用时设置优先级更高;
+      ...(jwtIssuer ? { issuer: jwtIssuer } : {}),
+      ...(jwtAudience ? { audience: jwtAudience } : {}),
+    },
+    verify: {
+      // 验签固定 RS256，拒绝 HS256 算法混淆与 none 算法伪造
+      algorithms: [ 'RS256' ],
+      // 可选：配置后强制校验签发者与受众（需上游签发服务同步写入对应 iss/aud 声明）
+      ...(jwtIssuer ? { issuer: jwtIssuer } : {}),
+      ...(jwtAudience ? { audience: jwtAudience } : {}),
     },
   };
 

@@ -106,8 +106,11 @@ npm install
 EGG_KEYS=your_random_32_plus_chars
 
 # JWT（RSA 公钥，签发与验签共用；也可将 pem 放到 config/ssl_key/rsa_public_key.pem 自动读取）
-# 注意：JWT 仅使用 RSA 公钥，不再读取 JWT_SECRET_KEY（该变量已废弃）
+# 注意：JWT 仅使用 RSA 公钥，不再读取 JWT_SECRET_KEY（该变量已废弃）；验签固定 RS256
 JWT_PUBLIC_KEY=your_public_key_here
+# 可选：配置后强制校验签发者/受众（需上游用户服务在 token 中写入对应 iss/aud）
+# JWT_ISSUER=kaikaio-user-service
+# JWT_AUDIENCE=kaikaio-booking-server
 
 # MySQL
 MYSQL_HOST=localhost
@@ -253,6 +256,7 @@ docker run -p 7009:7009 --name kaikaio-booking-server kaikaio-booking-server
 
 - EGG_KEYS
 - JWT_PUBLIC_KEY（或挂载 config/ssl_key/rsa_public_key.pem）
+- JWT_ISSUER / JWT_AUDIENCE（可选，配置后强制校验 iss/aud）
 - MYSQL_HOST
 - MYSQL_PORT
 - MYSQL_USER

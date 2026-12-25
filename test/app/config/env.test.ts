@@ -5,6 +5,8 @@ const MANAGED_ENV = [
   'EGG_KEYS',
   'JWT_PUBLIC_KEY',
   'JWT_SECRET_KEY',
+  'JWT_ISSUER',
+  'JWT_AUDIENCE',
   'MYSQL_DB',
   'MYSQL_DATABASE',
   'MYSQL_HOST',
@@ -95,6 +97,25 @@ describe('test/app/config/env.test.ts', () => {
     const config = loadConfig(appInfo);
     assert.strictEqual(config.jwt.secret, 'test-public-key');
     assert.ok(warnings.some(w => w.includes('JWT_SECRET_KEY')));
+  });
+
+  it('fixes JWT sign/verify algorithm to RS256', () => {
+    applyEnv();
+    const config = loadConfig(appInfo);
+    assert.strictEqual(config.jwt.sign.algorithm, 'RS256');
+    assert.deepStrictEqual(config.jwt.verify.algorithms, [ 'RS256' ]);
+    assert.strictEqual(config.jwt.verify.issuer, undefined);
+    assert.strictEqual(config.jwt.verify.audience, undefined);
+  });
+
+  it('enforces JWT issuer/audience only when configured', () => {
+    applyEnv({ JWT_ISSUER: 'kaikaio-user-service', JWT_AUDIENCE: 'kaikaio-booking-server' });
+    const config = loadConfig(appInfo);
+    assert.strictEqual(config.jwt.sign.issuer, 'kaikaio-user-service');
+    assert.strictEqual(config.jwt.sign.audience, 'kaikaio-booking-server');
+    assert.strictEqual(config.jwt.verify.issuer, 'kaikaio-user-service');
+    assert.strictEqual(config.jwt.verify.audience, 'kaikaio-booking-server');
+    assert.deepStrictEqual(config.jwt.verify.algorithms, [ 'RS256' ]);
   });
 
   it('throws when EGG_KEYS is missing', () => {

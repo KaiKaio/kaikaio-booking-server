@@ -106,8 +106,11 @@ Create a `.env` file (optional) or configure environment variables:
 EGG_KEYS=your_random_32_plus_chars
 
 # JWT (RSA public key; alternatively place the pem at config/ssl_key/rsa_public_key.pem)
-# Note: JWT only uses the RSA public key; JWT_SECRET_KEY is deprecated and ignored
+# Note: JWT only uses the RSA public key; JWT_SECRET_KEY is deprecated and ignored; verification is fixed to RS256
 JWT_PUBLIC_KEY=your_public_key_here
+# Optional: enforce issuer/audience once the upstream user service emits matching iss/aud claims
+# JWT_ISSUER=kaikaio-user-service
+# JWT_AUDIENCE=kaikaio-booking-server
 
 # MySQL
 MYSQL_HOST=localhost
@@ -240,6 +243,7 @@ Make sure to configure the following environment variables:
 
 - EGG_KEYS
 - JWT_PUBLIC_KEY (or mount config/ssl_key/rsa_public_key.pem)
+- JWT_ISSUER / JWT_AUDIENCE (optional; enforce iss/aud when set)
 - MYSQL_HOST
 - MYSQL_PORT
 - MYSQL_USER

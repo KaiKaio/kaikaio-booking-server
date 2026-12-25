@@ -2,7 +2,11 @@ import { Application } from 'egg';
 
 export default (app: Application): void => {
   const { router, controller, middleware } = app;
-  const _jwt = middleware.jwtErr({ secret: app.config.jwt.secret });
+  const _jwt = middleware.jwtErr({
+    secret: app.config.jwt.secret,
+    issuer: app.config.jwt.verify?.issuer,
+    audience: app.config.jwt.verify?.audience,
+  });
   const _punch = middleware.punchGuard();
   const _uploadRateLimit = middleware.uploadRateLimit();
   const _loginIpRateLimit = middleware.rateLimit({ profile: 'loginIp', keyBy: 'ip', message: '登录请求过于频繁，请稍后再试' });
