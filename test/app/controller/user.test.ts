@@ -87,49 +87,54 @@ describe('test/app/controller/user.test.ts', () => {
     // 测试 login - 登录
     describe('login()', () => {
       it('should return error when user not exists', async () => {
-        // Mock getUserByName to return null
-        mock(app, 'mysql', {
-          get: async () => null,
-        });
+        mock(app, 'curl', async () => ({
+          status: 401,
+          data: { code: 401, msg: '登录失败' },
+        }));
 
         const res = await app.httpRequest()
           .post('/api/user/login')
           .send({ username: 'notexist', password: '123456' });
 
         assert(res.status === 200);
-        assert(res.body.code === 500);
-        assert(res.body.msg === '账号不存在');
+        assert(res.body.code === 401);
+        assert(res.body.msg === '登录失败');
       });
 
       it('should return error when password is wrong', async () => {
-        // Mock getUserByName to return user with different password
-        mock(app, 'mysql', {
-          get: async () => ({ id: 1, username: 'test', password: 'wrongpass' }),
-        });
+        mock(app, 'curl', async () => ({
+          status: 401,
+          data: { code: 401, msg: '登录失败' },
+        }));
 
         const res = await app.httpRequest()
           .post('/api/user/login')
           .send({ username: 'test', password: '123456' });
 
         assert(res.status === 200);
-        assert(res.body.code === 500);
-        assert(res.body.msg === '账号密码错误');
+        assert(res.body.code === 401);
+        assert(res.body.msg === '登录失败');
       });
 
       it('should login successfully', async () => {
-        // Mock getUserByName to return correct user
-        mock(app, 'mysql', {
-          get: async () => ({ id: 1, username: 'test', password: '123456' }),
-        });
+        mock(app, 'curl', async () => ({
+          status: 200,
+          data: {
+            code: 0,
+            msg: '登录成功',
+            accessToken: 'access-token',
+            refreshToken: 'refresh-token',
+          },
+        }));
 
         const res = await app.httpRequest()
           .post('/api/user/login')
           .send({ username: 'test', password: '123456' });
 
         assert(res.status === 200);
-        assert(res.body.code === 200);
-        assert(res.body.message === '登录成功');
-        assert(res.body.data.token);
+        assert(res.body.code === 0);
+        assert(res.body.msg === '登录成功');
+        assert(res.body.accessToken === 'access-token');
       });
     });
 
@@ -221,6 +226,79 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 500);
         assert(res.body.msg === '用户不存在');
+      });
+
+      it('should reject changing login username', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        let updated = false;
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', signature: 'old', avatar: 'old.png', user_id: 'remote-user-id' }),
+          update: async () => {
+            updated = true;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/edit_userinfo')
+          .set('Authorization', token)
+          .send({ username: 'new-login-name' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(res.body.msg === '暂不支持修改登录用户名');
+        assert(updated === false);
+      });
+
+      it('should return error when update affectedRows is 0', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', signature: 'old', avatar: 'old.png', user_id: 'remote-user-id' }),
+          update: async () => ({ affectedRows: 0 }),
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/edit_userinfo')
+          .set('Authorization', token)
+          .send({ avatar: 'new.png' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(res.body.msg === '更新用户信息失败');
+      });
+
+      it('should return error when local update fails', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', signature: 'old', avatar: 'old.png', user_id: 'remote-user-id' }),
+          update: async () => {
+            throw new Error('Database error');
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/edit_userinfo')
+          .set('Authorization', token)
+          .send({ signature: 'new signature' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(res.body.msg === '更新用户信息失败');
       });
     });
 

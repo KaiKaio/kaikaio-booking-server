@@ -270,7 +270,7 @@ export default class UserController extends Controller {
    *                 description: 头像URL
    *               username:
    *                 type: string
-   *                 description: 用户名
+   *                 description: 登录用户名（暂不支持修改）
    *     responses:
    *       200:
    *         description: 编辑成功
@@ -309,6 +309,15 @@ export default class UserController extends Controller {
         return;
       }
 
+      if (username !== undefined && username !== userInfo.username) {
+        ctx.body = {
+          code: 500,
+          msg: '暂不支持修改登录用户名',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
       const params = {
         ...userInfo,
       } as User;
@@ -319,20 +328,25 @@ export default class UserController extends Controller {
       if (avatar) {
         params.avatar = avatar;
       }
-      if (username) {
-        params.username = username;
-      }
 
-      await ctx.service.user.editUserInfo(params);
+      const result = await ctx.service.user.editUserInfo(params);
+      if (!result || result.affectedRows < 1) {
+        ctx.body = {
+          code: 500,
+          msg: '更新用户信息失败',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
 
       ctx.body = {
         code: 200,
         msg: '请求成功',
         data: {
           id: user_id,
-          signature,
-          username,
-          avatar,
+          signature: params.signature,
+          username: params.username,
+          avatar: params.avatar,
         },
       };
     } catch (error) {
