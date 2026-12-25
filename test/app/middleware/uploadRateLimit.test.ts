@@ -2,7 +2,11 @@ import { app, assert } from 'egg-mock/bootstrap';
 import uploadRateLimit from '../../../src/middleware/uploadRateLimit';
 
 describe('test/app/middleware/uploadRateLimit.test.ts', () => {
-  const originalUpload = (app.config as any).upload;
+  let originalUpload: any;
+
+  beforeEach(() => {
+    originalUpload = (app.config as any).upload;
+  });
 
   afterEach(() => {
     (app.config as any).upload = originalUpload;
