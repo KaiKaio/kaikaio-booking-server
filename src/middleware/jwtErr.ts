@@ -10,6 +10,7 @@ export default function jwtErr(options: { secret: string }): any {
         await next();
       } catch (error) {
         console.log('error', error);
+        if (ctx.request.files?.length) await ctx.cleanupRequestFiles();
         ctx.status = 401;
         ctx.body = {
           msg: '登录已过期，请重新登录',
@@ -18,6 +19,7 @@ export default function jwtErr(options: { secret: string }): any {
         return;
       }
     } else {
+      if (ctx.request.files?.length) await ctx.cleanupRequestFiles();
       ctx.status = 401;
       ctx.body = {
         code: 401,

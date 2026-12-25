@@ -4,6 +4,7 @@ export default (app: Application): void => {
   const { router, controller, middleware } = app;
   const _jwt = middleware.jwtErr({ secret: app.config.jwt.secret });
   const _punch = middleware.punchGuard();
+  const _uploadRateLimit = middleware.uploadRateLimit();
 
   // 初始化 Swagger API 文档
   require('./middleware/swagger').default(app);
@@ -12,7 +13,7 @@ export default (app: Application): void => {
   router.get('/api/user/get_userinfo', _jwt, controller.user.getUserInfo); // 获取用户信息
   router.post('/api/user/edit_userinfo', _jwt, controller.user.editUserInfo); // 修改用户个性签名、头像、用户名称
   router.post('/api/user/modify_pass', _jwt, controller.user.modifyPass); // 修改用户密码
-  router.post('/api/user/upload/avatar', _jwt, controller.user.uploadAvatar); // 上传用户头像
+  router.post('/api/user/upload/avatar', _jwt, _uploadRateLimit, controller.user.uploadAvatar); // 上传用户头像
   router.get('/api/type/list', _jwt, controller.type.list); // 获取消费类型列表
   router.get('/api/type/detail', _jwt, controller.type.detail); // 获取单个类型详情
   router.post('/api/type/add', _jwt, controller.type.add); // 添加消费类型
@@ -55,7 +56,8 @@ export default (app: Application): void => {
   router.post('/api/note/update', _jwt, controller.note.update); // 更新笔记
 
   // Upload 路由
-  router.post('/api/upload/upload', controller.upload.upload); // 上传文件
+  router.post('/api/upload/upload', _jwt, _uploadRateLimit, controller.upload.upload); // 上传文件（私有存储）
+  router.get('/api/upload/file/:userKey/:day/:filename', _jwt, controller.upload.download); // 下载本人私有文件
 
   router.post('/api/user/verify', controller.user.verify); // 验证token
   router.get('/api/user/public_key', controller.user.getPublicKey); // 获取公钥

@@ -1,6 +1,6 @@
 import { Controller } from 'egg';
 import { User, ApiResponse } from '../types';
-import { processUploadFile } from '../utils/upload';
+import { getUploadUserId, processUploadFile, UploadError } from '../utils/upload';
 
 const defaultAvatar = 'http://s.yezgea02.com/1615973940679/WeChat77d6d2ac093e24b8013f40d1f2fa98a2.png';
 
@@ -532,11 +532,25 @@ export default class UserController extends Controller {
    *                     url:
    *                       type: string
    *                       description: 头像URL
+   *       400:
+   *         description: 请上传头像或图片格式不合法
+   *       401:
+   *         description: 未登录或 token 无效
+   *       429:
+   *         description: 上传过于频繁或头像存储配额不足
    */
   async uploadAvatar(): Promise<void> {
     const { ctx } = this;
+    const userId = getUploadUserId(ctx.state.user);
+    if (!userId) {
+      if (ctx.request.files?.length) await ctx.cleanupRequestFiles();
+      ctx.status = 401;
+      ctx.body = { code: 401, msg: '未授权', data: null } as ApiResponse;
+      return;
+    }
 
     if (!ctx.request.files || ctx.request.files.length === 0) {
+      ctx.status = 400;
       ctx.body = {
         code: 400,
         msg: '请上传头像',
@@ -546,20 +560,34 @@ export default class UserController extends Controller {
     }
 
     const file = ctx.request.files[0];
+    const uploadConfig: any = (this.config as any).upload || {};
     let fileUrl = '';
 
     try {
-      fileUrl = await processUploadFile(file, this.config.uploadDir);
+      fileUrl = await processUploadFile(file, this.config.uploadDir, {
+        userId,
+        maxFileSizeBytes: uploadConfig.maxFileSizeBytes,
+        userQuotaBytes: uploadConfig.avatarQuotaBytes,
+        retentionMs: 0,
+        urlPrefix: '/public/upload',
+        allowedExtensions: [ '.png', '.jpg', '.jpeg', '.gif', '.webp' ],
+      });
     } catch (error) {
-      console.log(error, 'uploadAvatar-error');
-      ctx.body = {
-        code: 500,
-        msg: '上传失败',
-        data: null,
-      } as ApiResponse;
+      if (error instanceof UploadError) {
+        ctx.status = error.status;
+        ctx.body = { code: error.status, msg: error.message, data: null } as ApiResponse;
+      } else {
+        ctx.app.logger.error(error);
+        ctx.status = 500;
+        ctx.body = {
+          code: 500,
+          msg: '上传失败',
+          data: null,
+        } as ApiResponse;
+      }
       return;
     } finally {
-      ctx.cleanupRequestFiles();
+      await ctx.cleanupRequestFiles();
     }
 
     ctx.body = {

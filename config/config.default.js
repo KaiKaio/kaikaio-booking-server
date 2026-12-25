@@ -72,6 +72,22 @@ module.exports = appInfo => {
     whitelist: [ '.csv', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp3' ],
   };
 
+  const positiveNumber = (value, fallback) => {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? num : fallback;
+  };
+
+  // 上传安全：真实内容校验 + 随机文件名在 utils/upload.ts 强制执行
+  config.upload = {
+    maxFileSizeBytes: positiveNumber(process.env.UPLOAD_MAX_FILE_SIZE_BYTES, 25 * 1024 * 1024),
+    userQuotaBytes: positiveNumber(process.env.UPLOAD_USER_QUOTA_BYTES, 200 * 1024 * 1024),
+    avatarQuotaBytes: positiveNumber(process.env.AVATAR_USER_QUOTA_BYTES, 20 * 1024 * 1024),
+    rateLimitWindowMs: positiveNumber(process.env.UPLOAD_RATE_LIMIT_WINDOW_MS, 60 * 1000),
+    rateLimitMax: positiveNumber(process.env.UPLOAD_RATE_LIMIT_MAX, 20),
+    // 通用私有上传默认保留 7 天；头像不做过期清理
+    retentionMs: positiveNumber(process.env.UPLOAD_RETENTION_DAYS, 7) * 24 * 60 * 60 * 1000,
+  };
+
   config.security = {
     csrf: {
       enable: false,
@@ -91,7 +107,9 @@ module.exports = appInfo => {
   // add your user config here
   const userConfig = {
     // myAppName: 'egg',
-    uploadDir: 'app/public/upload',
+    // 头像继续放公开静态目录；通用上传改存非公开私有目录，通过鉴权接口下载
+    uploadDir: process.env.UPLOAD_DIR || 'app/public/upload',
+    privateUploadDir: path.resolve(appInfo.baseDir, process.env.PRIVATE_UPLOAD_DIR || 'data/upload'),
   };
 
   exports.mysql = {

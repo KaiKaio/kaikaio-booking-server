@@ -7,6 +7,7 @@ import ExportApiLogger from '../../../src/middleware/apiLogger';
 import ExportJwtErr from '../../../src/middleware/jwtErr';
 import ExportPunchGuard from '../../../src/middleware/punchGuard';
 import ExportSwagger from '../../../src/middleware/swagger';
+import ExportUploadRateLimit from '../../../src/middleware/uploadRateLimit';
 
 declare module 'egg' {
   interface IMiddleware {
@@ -14,5 +15,6 @@ declare module 'egg' {
     jwtErr: typeof ExportJwtErr;
     punchGuard: typeof ExportPunchGuard;
     swagger: typeof ExportSwagger;
+    uploadRateLimit: typeof ExportUploadRateLimit;
   }
 }

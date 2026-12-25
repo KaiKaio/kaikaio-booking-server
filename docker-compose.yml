@@ -6,6 +6,7 @@ services:
       - "7009:7009"
     volumes:
       - F:/Kaikaio_Booking_Server_Files:/app/app/public/upload
+      - upload_data:/app/data/upload
     env_file:
       - .env
     environment:
@@ -19,6 +20,9 @@ services:
       - MYSQL_DB=${MYSQL_DB}
     restart: unless-stopped
     mem_limit: 512m
+
+volumes:
+  upload_data:
 
 # 注意：请创建 .env 文件，并设置 JWT_PUBLIC_KEY 的值
 # JWT_PUBLIC_KEY=你的RSA公钥内容（从 ./config/ssl_key/rsa_public_key.pem 复制）

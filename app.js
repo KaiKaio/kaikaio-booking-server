@@ -15,6 +15,31 @@ module.exports = app => {
   app.punchWsClients = new Set();
   app.punchWsTickets = punchAuth ? punchAuth.createTicketStore() : null;
 
+  let uploadCleanupTimer = null;
+  app.beforeStart(async () => {
+    let cleanupExpiredUploads;
+    try {
+      ({ cleanupExpiredUploads } = require('./app/utils/upload'));
+    } catch (e) {
+      app.logger.warn('[Upload] upload util not found (run npm run build first), skip expiry cleanup');
+      return;
+    }
+
+    const privateDir = app.config.privateUploadDir;
+    const retentionMs = (app.config.upload && app.config.upload.retentionMs) || 0;
+    if (!privateDir || retentionMs <= 0) return;
+
+    const runCleanup = () => cleanupExpiredUploads(privateDir, retentionMs)
+      .catch(err => app.logger.warn('[Upload] 过期文件清理失败:', err));
+    await runCleanup();
+    uploadCleanupTimer = setInterval(runCleanup, 60 * 60 * 1000);
+    uploadCleanupTimer.unref();
+  });
+
+  app.beforeClose(() => {
+    if (uploadCleanupTimer) clearInterval(uploadCleanupTimer);
+  });
+
   const dbEnabled = process.env.ENABLE_DATABASE !== 'false';
   if (!dbEnabled) {
     app.logger.info('[Database] Database connection is disabled by ENABLE_DATABASE=false');

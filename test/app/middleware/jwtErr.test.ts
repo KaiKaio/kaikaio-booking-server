@@ -80,6 +80,24 @@ describe('test/app/middleware/jwtErr.test.ts', () => {
       assert(ctx.body.code === 401);
     });
 
+    it('should clean multipart temp files when rejecting unauthenticated requests', async () => {
+      let cleaned = false;
+      ctx.request.header = {};
+      ctx.request.files = [{ filepath: '/tmp/unauth-upload' }];
+      ctx.cleanupRequestFiles = async () => {
+        cleaned = true;
+      };
+
+      const handler = jwtErr({ secret: 'test-secret' });
+      await handler(ctx, async () => {
+        nextCalled = true;
+      });
+
+      assert(cleaned === true);
+      assert(nextCalled === false);
+      assert(ctx.status === 401);
+    });
+
     it('should return 401 when no token provided', async () => {
       const secret = 'test-secret';
 
