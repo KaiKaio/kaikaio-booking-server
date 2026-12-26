@@ -2,12 +2,12 @@ import { app, mock, assert } from 'egg-mock/bootstrap';
 import dayjs from 'dayjs';
 import { normalizePayType, normalizeAmount, TRASH_RETENTION_DAYS } from '../../../src/service/bill';
 
-// Mock data type convention (matches real DB: bill.pay_type & bill.amount are varchar(255)):
-// - pay_type (varchar column): use string '1'/'2' — mysql2 returns string for varchar
-// - amount (varchar column): use string — mysql2 returns string for varchar/decimal
-// - SUM(amount) aggregate: string is also correct
+// Mock data type convention (after #37 migration: bill.pay_type TINYINT, bill.amount DECIMAL(14,2)):
+// - pay_type (TINYINT): mysql2 returns number in real DB; mocks keep string '1'/'2' to exercise defensive normalizePayType
+// - amount (DECIMAL): mysql2 returns DECIMAL as string by default — mocks keep string, normalizeAmount converts
+// - SUM(amount) aggregate: DECIMAL SUM also returns string in mysql2
 // - Dirty/legacy data tests (e.g. pay_type:'x'): keep string to exercise normalizePayType
-// The service layer (normalizePayType/normalizeAmount, #19) converts these to number at the API boundary.
+// The service layer (normalizePayType/normalizeAmount, #19) remains as the defensive API-boundary normalization (#37).
 
 describe('test/app/service/bill.test.ts', () => {
   describe('BillService', () => {

@@ -28,7 +28,7 @@ interface MonthlyQueryParams {
 interface BillListResult {
   result: Bill[];
   total: { 'COUNT(*)': number }[];
-  // SUM(amount) 在 mysql2 下可能返回字符串或 null，出口统一归一化为 number
+  // amount 列已迁移为 DECIMAL(14,2)（#37），但 mysql2 默认将 DECIMAL / SUM(amount) 返回字符串或 null，出口统一归一化为 number
   expenseTotal: { 'SUM(amount)': number }[];
   incomeTotal: { 'SUM(amount)': number }[];
 }
@@ -105,13 +105,13 @@ export type PurgeResult =
   | { status: 'not_found' }
   | { status: 'not_in_trash' };
 
-// pay_type 归一化：仅接受 1（支出）/ 2（收入），其余一律返回 0
+// pay_type 归一化：bill.pay_type 已迁移为 TINYINT（#37），此处保留作为脏值/兼容兜底：仅接受 1（支出）/ 2（收入），其余返回 0
 export function normalizePayType(v: unknown): number {
   const n = Number(v);
   return (n === 1 || n === 2) ? n : 0;
 }
 
-// 金额归一化：DECIMAL / SUM 聚合可能返回字符串或 null，统一转为有限 number
+// 金额归一化：bill.amount 已迁移为 DECIMAL(14,2)（#37），但 mysql2 默认将 DECIMAL / SUM 聚合返回为字符串或 null，统一转为有限 number
 export function normalizeAmount(v: unknown): number {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
