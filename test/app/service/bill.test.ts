@@ -1,6 +1,13 @@
 import { app, mock, assert } from 'egg-mock/bootstrap';
 import { normalizePayType, normalizeAmount } from '../../../src/service/bill';
 
+// Mock data type convention (matches real DB: bill.pay_type & bill.amount are varchar(255)):
+// - pay_type (varchar column): use string '1'/'2' — mysql2 returns string for varchar
+// - amount (varchar column): use string — mysql2 returns string for varchar/decimal
+// - SUM(amount) aggregate: string is also correct
+// - Dirty/legacy data tests (e.g. pay_type:'x'): keep string to exercise normalizePayType
+// The service layer (normalizePayType/normalizeAmount, #19) converts these to number at the API boundary.
+
 describe('test/app/service/bill.test.ts', () => {
   describe('BillService', () => {
     let ctx: any;
