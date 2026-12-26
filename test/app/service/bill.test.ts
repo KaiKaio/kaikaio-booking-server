@@ -1,5 +1,6 @@
 import { app, mock, assert } from 'egg-mock/bootstrap';
-import { normalizePayType, normalizeAmount } from '../../../src/service/bill';
+import dayjs from 'dayjs';
+import { normalizePayType, normalizeAmount, TRASH_RETENTION_DAYS } from '../../../src/service/bill';
 
 // Mock data type convention (matches real DB: bill.pay_type & bill.amount are varchar(255)):
 // - pay_type (varchar column): use string '1'/'2' — mysql2 returns string for varchar
@@ -274,6 +275,7 @@ describe('test/app/service/bill.test.ts', () => {
 
         assert(result);
         assert(capturedSql.includes('LEFT JOIN type'));
+        assert(capturedSql.includes('b.deleted_at IS NULL'));
         assert(capturedSql.includes('GROUP BY b.type_id'));
         assert(capturedSql.includes('COALESCE(NULLIF(t.name, \'\'), b.type_name)'));
         assert(capturedSql.includes('ORDER BY amount DESC'));
@@ -551,31 +553,49 @@ describe('test/app/service/bill.test.ts', () => {
      * 测试 detail 方法：获取账单详情
      */
     describe('detail()', () => {
-      it('should return bill detail', async () => {
-        // 模拟数据库 get 操作返回账单详情
+      it('should return bill detail and scope get by deleted_at: null', async () => {
+        let capturedTable = '';
+        let capturedWhere: any = null;
         mock(app, 'mysql', {
-          get: async () => ({
-            id: 1,
-            user_id: 1,
-            pay_type: '1',
-            amount: '50.00',
-            date: '2026-01-15',
-            type_id: '1',
-            type_name: '餐饮',
-            remark: '午餐',
-          }),
+          get: async (table: string, where: any) => {
+            capturedTable = table;
+            capturedWhere = where;
+            return {
+              id: 1,
+              user_id: 1,
+              pay_type: '1',
+              amount: '50.00',
+              date: '2026-01-15',
+              type_id: '1',
+              type_name: '餐饮',
+              remark: '午餐',
+              deleted_at: null,
+              version: '2',
+            };
+          },
         });
 
         const result = await ctx.service.bill.detail(1, 1);
 
-        // 验证返回的详情数据
         assert(result);
-        assert(result.id === 1);
-        assert(result.user_id === 1);
+        assert(capturedTable === 'bill');
+        assert.deepStrictEqual(capturedWhere, { id: 1, user_id: 1, deleted_at: null });
+        assert.strictEqual(result.id, 1);
+        assert.strictEqual(result.user_id, 1);
+        assert.strictEqual(result.version, 2);
+      });
+
+      it('detail() should exclude soft-deleted bill', async () => {
+        // 数据库 WHERE deleted_at IS NULL 过滤后 mysql.get 返回 null（模拟已删行查不到）
+        mock(app, 'mysql', {
+          get: async (_table: string, where: any) => (where.deleted_at === null ? null : { id: 1, deleted_at: '2026-12-20 09:30:00' }),
+        });
+
+        const result = await ctx.service.bill.detail(1, 1);
+        assert(result === null);
       });
 
       it('should return null for non-existent bill', async () => {
-        // 模拟数据库 get 操作返回 null（未找到记录）
         mock(app, 'mysql', {
           get: async () => null,
         });
@@ -590,50 +610,84 @@ describe('test/app/service/bill.test.ts', () => {
      * 测试 update 方法：更新账单信息
      */
     describe('update()', () => {
-      it('should update bill successfully', async () => {
-        const updateParams = {
+      it('should update bill via parameterized SQL with version+1 and deleted_at IS NULL', async () => {
+        const queries: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            queries.push({ sql, params });
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 1,
+                user_id: 1,
+                pay_type: '2',
+                amount: '100.00',
+                date: '2026-01-15',
+                type_id: 2,
+                type_name: '工资',
+                remark: '工资',
+                deleted_at: null,
+                version: '3',
+              }];
+            }
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.update({
           id: 1,
           user_id: 1,
           pay_type: '2',
           amount: '100.00',
           date: '2026-01-15',
-          type_id: '2',
+          type_id: 2,
           type_name: '工资',
           remark: '工资',
-        };
+        } as any);
 
-        // 模拟数据库 update 操作
-        mock(app, 'mysql', {
-          update: async () => ({
-            affectedRows: 1, // 模拟更新成功
-          }),
-          get: async () => ({
-            affectedRows: 1, // 模拟插入成功
-          }),
-        });
-
-        const result = await ctx.service.bill.update(updateParams);
-
-        // 验证更新结果
         assert(result);
-        assert(result.affectedRows === 1);
+        assert.strictEqual(result.version, 3);
+        assert.strictEqual(result.amount, 100);
+        const updateCall = queries.find(q => q.sql.includes('UPDATE bill'));
+        assert(updateCall);
+        assert(updateCall.sql.includes('version = version + 1'));
+        assert(updateCall.sql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL'));
+        const setPart = updateCall.sql.split('WHERE')[0];
+        assert(!setPart.includes('user_id'));
+        assert(!/(?:^|[\s,])id\s*=/.test(setPart));
+        assert.deepStrictEqual(updateCall.params.slice(-2), [ 1, 1 ]);
+        const selectCall = queries.find(q => q.sql.includes('SELECT'));
+        assert(selectCall);
+        assert(selectCall.sql.includes('deleted_at IS NULL'));
+        assert.deepStrictEqual(selectCall.params, [ 1, 1 ]);
       });
 
-      it('should rethrow database errors so controller can return 500', async () => {
-        // 模拟数据库更新操作抛出异常
+      it('update() should return null when affectedRows is 0 (missing or deleted)', async () => {
+        const queries: string[] = [];
         mock(app, 'mysql', {
-          update: async () => {
-            throw new Error('Database error');
+          query: async (sql: string) => {
+            queries.push(sql);
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
           },
         });
 
-        // 异常向上抛（controller 统一回 500）；仅 affectedRows === 0 才返回 null（404）
+        const result = await ctx.service.bill.update({ id: 999, user_id: 1, amount: 50 } as any);
+        assert(result === null);
+        assert(!queries.some(sql => sql.includes('SELECT')));
+      });
+
+      it('should rethrow database errors so controller can return 500', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) throw new Error('Database error');
+            return [];
+          },
+        });
+
         let threw = false;
         try {
-          await ctx.service.bill.update({
-            id: 1,
-            user_id: 1,
-          });
+          await ctx.service.bill.update({ id: 1, user_id: 1, amount: 50 });
         } catch (e) {
           threw = true;
         }
@@ -642,47 +696,101 @@ describe('test/app/service/bill.test.ts', () => {
     });
 
     /**
-     * 测试 delete 方法：删除账单
+     * 测试 delete 方法：软删除账单到回收站
      */
     describe('delete()', () => {
-      it('should delete bill successfully', async () => {
-        // 模拟数据库 delete 操作
+      it('delete() should soft delete and return tombstone', async () => {
+        const queries: { sql: string; params: any[] }[] = [];
+        const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
         mock(app, 'mysql', {
-          delete: async () => ({
-            affectedRows: 1, // 模拟删除成功
-          }),
+          query: async (sql: string, params: any[]) => {
+            queries.push({ sql, params });
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('SELECT id, book_id, deleted_at')) {
+              return [{
+                id: 1,
+                book_id: 2,
+                deleted_at: now,
+                version: '1',
+                client_local_id: 'local-del',
+              }];
+            }
+            return [];
+          },
         });
 
         const result = await ctx.service.bill.delete(1, 1);
 
-        // 验证删除结果
         assert(result);
-        assert(result.affectedRows === 1);
+        assert.strictEqual(result.id, 1);
+        assert.strictEqual(result.book_id, 2);
+        assert.strictEqual(result.deleted_at, now);
+        assert.strictEqual(result.version, 1);
+        assert.strictEqual(result.client_local_id, 'local-del');
+        assert(!result.alreadyDeleted);
+
+        const updateCall = queries.find(q => q.sql.includes('UPDATE bill'));
+        assert(updateCall);
+        assert(updateCall.sql.includes('version = version + 1'));
+        assert(updateCall.sql.includes('deleted_at IS NULL'));
+        assert.strictEqual(updateCall.params.length, 3);
+        assert.strictEqual(updateCall.params[1], 1);
+        assert.strictEqual(updateCall.params[2], 1);
+
+        // delete 前先触发 purgeExpired
+        assert(queries[0].sql.includes('DELETE FROM bill'));
+        assert.deepStrictEqual(queries[0].params, [ 1, dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss') ]);
       });
 
-      it('should handle non-existent bill', async () => {
-        // 模拟删除不存在的记录
+      it('delete() should be idempotent when bill already in trash', async () => {
+        const tombstoneDate = '2026-12-20 09:30:00';
+        let updateCount = 0;
         mock(app, 'mysql', {
-          delete: async () => ({
-            affectedRows: 0, // 影响行数为0
-          }),
-        });
-
-        const result = await ctx.service.bill.delete(999, 1);
-
-        assert(result);
-        assert(result.affectedRows === 0);
-      });
-
-      it('should rethrow database errors so controller can return 500', async () => {
-        // 模拟数据库删除操作抛出异常
-        mock(app, 'mysql', {
-          delete: async () => {
-            throw new Error('Database error');
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) {
+              updateCount++;
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('SELECT id, book_id, deleted_at')) {
+              return [{ id: 5, book_id: 0, deleted_at: tombstoneDate, version: '4', client_local_id: 'loc-5' }];
+            }
+            return [];
           },
         });
 
-        // 异常向上抛（controller 统一回 500）；仅 affectedRows === 0 才由 controller 回 404
+        const result = await ctx.service.bill.delete(5, 1);
+        assert(result);
+        assert.strictEqual(result.deleted_at, tombstoneDate);
+        assert.strictEqual(result.version, 4);
+        assert.strictEqual(result.alreadyDeleted, true);
+        assert.strictEqual(updateCount, 1);
+      });
+
+      it('should handle non-existent bill', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT')) return [];
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.delete(999, 1);
+        assert(result === null);
+      });
+
+      it('should rethrow database errors so controller can return 500', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) throw new Error('Database error');
+            return [];
+          },
+        });
+
         let threw = false;
         try {
           await ctx.service.bill.delete(1, 1);
@@ -844,10 +952,9 @@ describe('test/app/service/bill.test.ts', () => {
     });
 
     describe('update() 越权回归', () => {
-      it('WHERE 必须同时约束 id 和 user_id，SET 不得包含 id/user_id', async () => {
-        let capturedTable: any;
-        let capturedRow: any;
-        let capturedOption: any;
+      it('WHERE 必须同时约束 id 和 user_id 与 deleted_at IS NULL，SET 不得包含 id/user_id', async () => {
+        let capturedUpdateSql = '';
+        let capturedUpdateParams: any[] = [];
         const rawBill = {
           id: 2,
           user_id: 1,
@@ -862,13 +969,15 @@ describe('test/app/service/bill.test.ts', () => {
           amount: 66,
         };
         mock(app, 'mysql', {
-          update: async (table: string, row: any, option: any) => {
-            capturedTable = table;
-            capturedRow = row;
-            capturedOption = option;
-            return { affectedRows: 1 };
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedUpdateSql = sql;
+              capturedUpdateParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('SELECT')) return [ rawBill ];
+            return [];
           },
-          get: async () => rawBill,
         });
 
         const result = await ctx.service.bill.update({
@@ -882,17 +991,22 @@ describe('test/app/service/bill.test.ts', () => {
           client_local_id: 'local-2',
         } as any);
 
-        assert(capturedTable === 'bill');
-        assert.deepEqual(capturedOption.where, { id: 2, user_id: 1 });
-        assert(!('id' in capturedRow));
-        assert(!('user_id' in capturedRow));
-        assert(!('client_local_id' in capturedRow));
+        const setPart = capturedUpdateSql.split('WHERE')[0];
+        assert(!/(?:^|[\s,])id\s*=/.test(setPart));
+        assert(!setPart.includes('user_id'));
+        assert(!setPart.includes('client_local_id'));
+        assert(capturedUpdateSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL'));
+        assert(capturedUpdateSql.includes('version = version + 1'));
+        assert.deepStrictEqual(capturedUpdateParams.slice(-2), [ 2, 1 ]);
         assert.deepEqual(result, expectedBill);
       });
 
       it('affectedRows 为 0 时返回 null', async () => {
         mock(app, 'mysql', {
-          update: async () => ({ affectedRows: 0 }),
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
+          },
         });
 
         const result = await ctx.service.bill.update({
@@ -1087,43 +1201,454 @@ describe('test/app/service/bill.test.ts', () => {
         assert.strictEqual(inserted.book_id, 7);
       });
 
-      it('moveBook() 捕获 update 的 book_id 与 where，affectedRows 0 返回 null', async () => {
-        let capturedTable: any;
-        let capturedRow: any;
-        let capturedOption: any;
+      it('moveBook() UPDATE 含 version+1 与 deleted_at IS NULL，回查活跃行', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
         mock(app, 'mysql', {
-          update: async (table: string, row: any, option: any) => {
-            capturedTable = table;
-            capturedRow = row;
-            capturedOption = option;
-            return { affectedRows: 1 };
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('SELECT')) {
+              assert(sql.includes('deleted_at IS NULL'));
+              return [{
+                id: 2,
+                user_id: 1,
+                book_id: 7,
+                pay_type: 1,
+                amount: '10.00',
+                date: '2026-01-02 00:00:00',
+                type_id: 1,
+                type_name: '餐饮',
+              }];
+            }
+            return [];
           },
-          get: async () => ({
-            id: 2,
-            user_id: 1,
-            book_id: 7,
-            pay_type: 1,
-            amount: '10.00',
-            date: '2026-01-02 00:00:00',
-            type_id: 1,
-            type_name: '餐饮',
-          }),
         });
 
         const result = await ctx.service.bill.moveBook(2, 1, 7);
-        assert.strictEqual(capturedTable, 'bill');
-        assert.deepStrictEqual(capturedRow, { book_id: 7 });
-        assert.deepStrictEqual(capturedOption.where, { id: 2, user_id: 1 });
+        assert(capturedSql.includes('UPDATE bill SET book_id = ?, version = version + 1'));
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL'));
+        assert.deepStrictEqual(capturedParams, [ 7, 2, 1 ]);
         assert(result);
         assert.strictEqual(result.book_id, 7);
       });
 
-      it('moveBook() affectedRows 0 返回 null', async () => {
+      it('moveBook() affectedRows 0（已删行或不存在）返回 null', async () => {
         mock(app, 'mysql', {
-          update: async () => ({ affectedRows: 0 }),
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
+          },
         });
         const missing = await ctx.service.bill.moveBook(999, 1, 0);
         assert.strictEqual(missing, null);
+      });
+    });
+
+    describe('issue #30 软删除与回收站', () => {
+      it('list() should filter deleted bills in all four SQL queries', async () => {
+        const captured: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            captured.push({ sql, params });
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 0 }];
+            if (sql.includes('SUM(amount)')) return [{ 'SUM(amount)': 0 }];
+            return [];
+          },
+        });
+
+        await ctx.service.bill.list({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+          pageNum: 1,
+          pageSize: 10,
+        });
+
+        assert.strictEqual(captured.length, 4);
+        for (const c of captured) {
+          assert(c.sql.includes('deleted_at IS NULL'));
+        }
+        const main = captured.find(c => c.sql.includes('LEFT JOIN type'));
+        assert(main);
+        assert(main.sql.includes('b.deleted_at IS NULL'));
+        assert(main.sql.includes('b.version'));
+        assert.deepStrictEqual(main.params, [ 1, 0, '2026-01-01 00:00:00', '2026-12-31 23:59:59', 10, 0 ]);
+        const nonMain = captured.filter(c => c !== main);
+        for (const c of nonMain) {
+          assert(c.sql.includes('deleted_at IS NULL'));
+          assert(!c.sql.includes('b.deleted_at IS NULL'));
+        }
+      });
+
+      it('typeBreakdown / getEarliestItemDate / getMonthList / queyBillByMonthly 均过滤 deleted_at IS NULL 且 params 不变', async () => {
+        const captured: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            captured.push({ sql, params });
+            return [];
+          },
+        });
+
+        await ctx.service.bill.typeBreakdown({ id: 1, book_id: 5, start: '2026-01-01', end: '2026-12-31' });
+        await ctx.service.bill.getEarliestItemDate({ user_id: '1', type_id: '3', book_id: 5 });
+        await ctx.service.bill.getMonthList({ user_id: '1', type_id: '3', book_id: 5 });
+        await ctx.service.bill.queyBillByMonthly({ user_id: 1, book_id: 5, startMonth: '2026-01', endMonth: '2026-12' });
+
+        assert.strictEqual(captured.length, 4);
+        assert(captured.every(c => c.sql.includes('deleted_at IS NULL')));
+        assert(captured[0].sql.includes('b.deleted_at IS NULL'));
+        assert.deepStrictEqual(captured[0].params, [ 1, 5, '2026-01-01 00:00:00', '2026-12-31 23:59:59' ]);
+        assert.deepStrictEqual(captured[1].params, [ '1', 5, 3 ]);
+        assert.deepStrictEqual(captured[2].params, [ '1', 5, 3 ]);
+        // params 原样透传：实现只对 10 位完整日期补时间后缀，'2026-01' 保持原值
+        assert.deepStrictEqual(captured[3].params, [ 1, 5, '2026-01', '2026-12' ]);
+      });
+
+      it('restore() should restore tombstone and bump version', async () => {
+        const queries: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            queries.push({ sql, params });
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('SELECT')) {
+              return [{ id: 7, user_id: 1, book_id: 0, pay_type: '1', amount: '20.00', date: '2026-12-01 12:00:00', type_id: 1, deleted_at: null, version: '5' }];
+            }
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.restore(7, 1);
+        assert(result);
+        assert.strictEqual(result.status, 'restored');
+        if (result.status === 'restored') {
+          assert.strictEqual(result.bill.version, 5);
+          assert.strictEqual(result.bill.deleted_at, null);
+        }
+        const update = queries.find(q => q.sql.includes('UPDATE bill'));
+        assert(update);
+        assert(update.sql.includes('SET deleted_at = NULL, version = version + 1'));
+        assert(update.sql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at >= ?'));
+        assert.deepStrictEqual(update.params, [ 7, 1, dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss') ]);
+        assert.strictEqual(queries.filter(q => q.sql.includes('UPDATE bill')).length, 1);
+      });
+
+      it('restore() should return already_active without second UPDATE when bill is active', async () => {
+        let updateCount = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) {
+              updateCount++;
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('SELECT')) return [{ id: 8, user_id: 1, deleted_at: null, version: 2 }];
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.restore(8, 1);
+        assert(result);
+        assert.strictEqual(result.status, 'already_active');
+        assert.strictEqual(updateCount, 1);
+      });
+
+      it('restore() should return expired when deleted_at older than 30 days', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT')) return [{ id: 9, user_id: 1, deleted_at: new Date(Date.now() - 40 * 24 * 3600 * 1000), version: 3 }];
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.restore(9, 1);
+        assert(result);
+        assert.strictEqual(result.status, 'expired');
+      });
+
+      it('restore() should return not_found when bill missing', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
+          },
+        });
+        const result = await ctx.service.bill.restore(999, 1);
+        assert(result);
+        assert.strictEqual(result.status, 'not_found');
+      });
+
+      it('trashList() should paginate 30-day window and include expire_at after purgeExpired', async () => {
+        const queries: { sql: string; params: any[] }[] = [];
+        const deletedAt = dayjs().subtract(1, 'day').format('YYYY-MM-DD HH:mm:ss');
+        const expireAt = dayjs().subtract(1, 'day').add(30, 'day')
+          .format('YYYY-MM-DD HH:mm:ss');
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            queries.push({ sql, params });
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 2 };
+            if (sql.includes('COUNT(*)')) return [{ total: 25 }];
+            if (sql.includes('FROM bill b')) {
+              return [{
+                id: 101,
+                book_id: 3,
+                pay_type: '1',
+                amount: '25.50',
+                date: '2026-12-01 12:00:00',
+                type_id: 2,
+                type_name: '餐饮',
+                remark: '午餐',
+                client_local_id: 'local-abc',
+                version: '2',
+                deleted_at: deletedAt,
+                expire_at: expireAt,
+              }];
+            }
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.trashList({ id: 1, book_id: 3, pageNum: 2, pageSize: 20 });
+        assert(result);
+        assert.strictEqual(result.total, 25);
+        assert.strictEqual(result.list.length, 1);
+        assert.strictEqual(result.list[0].pay_type, 1);
+        assert.strictEqual(result.list[0].amount, 25.5);
+        assert.strictEqual(result.list[0].version, 2);
+        assert.strictEqual(result.list[0].expire_at, expireAt);
+
+        const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
+        assert(queries[0].sql.includes('DELETE FROM bill WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?'));
+        assert.deepStrictEqual(queries[0].params, [ 1, cutoff ]);
+
+        const listCall = queries.find(q => q.sql.includes('ORDER BY'));
+        assert(listCall);
+        assert(listCall.sql.includes('deleted_at IS NOT NULL'));
+        assert(listCall.sql.includes('deleted_at >= ?'));
+        assert(listCall.sql.includes('DATE_FORMAT(b.deleted_at'));
+        assert(listCall.sql.includes('expire_at'));
+        assert(listCall.sql.includes('ORDER BY b.deleted_at DESC, b.id DESC'));
+        assert(listCall.sql.includes('LIMIT ? OFFSET ?'));
+        assert.deepStrictEqual(listCall.params, [ 1, 3, cutoff, 20, 20 ]);
+      });
+
+      it('trashList() 在 purgeExpired 失败时不阻断列表查询', async () => {
+        const queries: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            queries.push(sql);
+            if (sql.includes('DELETE FROM bill')) throw new Error('purge failed');
+            if (sql.includes('COUNT(*)')) return [{ total: 0 }];
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.trashList({ id: 1 });
+        assert(result);
+        assert.strictEqual(result.total, 0);
+        assert.deepStrictEqual(result.list, []);
+        assert(queries.some(sql => sql.includes('COUNT(*)')));
+      });
+
+      it('purgeExpired() 删除过期墓碑返回 affectedRows，异常时记日志返回 0', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return { affectedRows: 4 };
+          },
+        });
+        const deleted = await ctx.service.bill.purgeExpired(9);
+        assert.strictEqual(deleted, 4);
+        assert(capturedSql.includes('DELETE FROM bill WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?'));
+        assert.deepStrictEqual(capturedParams, [ 9, dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss') ]);
+
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('db error');
+          },
+        });
+        assert.strictEqual(await ctx.service.bill.purgeExpired(9), 0);
+      });
+
+      it('purge() should only delete bills in trash', async () => {
+        // purged
+        let deleteSql = '';
+        let deleteParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.startsWith('DELETE') || sql.trim().startsWith('DELETE')) {
+              deleteSql = sql;
+              deleteParams = params;
+              return { affectedRows: 1 };
+            }
+            return [];
+          },
+        });
+        const purged = await ctx.service.bill.purge(10, 1);
+        assert.deepStrictEqual(purged, { status: 'purged' });
+        assert(deleteSql.includes('DELETE FROM bill WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL'));
+        assert.deepStrictEqual(deleteParams, [ 10, 1 ]);
+
+        // not_in_trash（活跃行）
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.trim().startsWith('DELETE')) return { affectedRows: 0 };
+            return [{ id: 10, deleted_at: null }];
+          },
+        });
+        assert.deepStrictEqual(await ctx.service.bill.purge(10, 1), { status: 'not_in_trash' });
+
+        // not_found（无行）
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.trim().startsWith('DELETE')) return { affectedRows: 0 };
+            return [];
+          },
+        });
+        assert.deepStrictEqual(await ctx.service.bill.purge(10, 1), { status: 'not_found' });
+      });
+
+      it('findByClientLocalId() 默认过滤墓碑，includeDeleted=true 可查到墓碑', async () => {
+        const sqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            sqls.push(sql);
+            if (sql.includes('deleted_at IS NULL')) return [];
+            return [{ id: 11, user_id: 1, client_local_id: 'loc-del', deleted_at: '2026-12-20 09:30:00', version: '1', pay_type: 1, amount: '5' }];
+          },
+        });
+
+        const active = await ctx.service.bill.findByClientLocalId(1, 'loc-del');
+        assert.strictEqual(active, null);
+        assert(sqls[0].includes('deleted_at IS NULL'));
+
+        const tombstone = await ctx.service.bill.findByClientLocalId(1, 'loc-del', true);
+        assert(tombstone);
+        assert.strictEqual(tombstone.deleted_at, '2026-12-20 09:30:00');
+        assert(!sqls[1].includes('deleted_at IS NULL'));
+      });
+
+      it('findRecurring() should ignore deleted rows unless includeDeleted', async () => {
+        const sqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            sqls.push(sql);
+            if (sql.includes('deleted_at IS NULL')) return [];
+            return [{ id: 12, user_id: 1, deleted_at: '2026-12-20 09:30:00', version: 2, pay_type: 1, amount: '10' }];
+          },
+        });
+
+        const active = await ctx.service.bill.findRecurring(1, 'cfg-1', '2026-12-01', 0);
+        assert.strictEqual(active, null);
+        assert(sqls[0].includes('deleted_at IS NULL'));
+
+        const tombstone = await ctx.service.bill.findRecurring(1, 'cfg-1', '2026-12-01', 0, true);
+        assert(tombstone);
+        assert.strictEqual(tombstone.id, 12);
+        assert(!sqls[1].includes('deleted_at IS NULL'));
+      });
+
+      it('add() should return tombstone on ER_DUP_ENTRY client_local_id conflict and omit deleted_at/version on insert', async () => {
+        let insertPayload: any = null;
+        let lookupIncludeDeleted = false;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('client_local_id = ?')) {
+              if (sql.includes('deleted_at IS NULL')) return [];
+              lookupIncludeDeleted = true;
+              return [{ id: 20, user_id: 1, deleted_at: '2026-12-20 09:30:00', version: 1, pay_type: 1, amount: '10' }];
+            }
+            return undefined;
+          },
+          insert: async (_table: string, row: any) => {
+            insertPayload = row;
+            const err: any = new Error('Duplicate entry');
+            err.code = 'ER_DUP_ENTRY';
+            throw err;
+          },
+        });
+
+        const result = await ctx.service.bill.add({
+          user_id: 1,
+          pay_type: 1,
+          amount: 10,
+          date: '2026-12-01 12:00:00',
+          type_id: 1,
+          client_local_id: 'loc-tomb',
+          deleted_at: '2026-01-01 00:00:00',
+          version: 5,
+        } as any);
+
+        assert(result);
+        assert.strictEqual(result.id, 20);
+        assert.strictEqual(result.deleted_at, '2026-12-20 09:30:00');
+        assert(lookupIncludeDeleted);
+        assert(!('deleted_at' in insertPayload));
+        assert(!('version' in insertPayload));
+      });
+
+      it('add() ER_DUP_ENTRY 周期墓碑冲突返回墓碑，并发活跃冲突仍返回活跃行', async () => {
+        // 周期墓碑冲突
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('recurring_cfg_id = ?')) {
+              if (sql.includes('deleted_at IS NULL')) return [];
+              return [{ id: 21, user_id: 1, deleted_at: '2026-12-20 09:30:00', version: 1, pay_type: 1, amount: '100' }];
+            }
+            return undefined;
+          },
+          insert: async () => {
+            const err: any = new Error('Duplicate entry');
+            err.code = 'ER_DUP_ENTRY';
+            throw err;
+          },
+        });
+
+        const tomb = await ctx.service.bill.add({
+          user_id: 1,
+          pay_type: 1,
+          amount: 100,
+          date: '2026-12-01 12:00:00',
+          type_id: 1,
+          recurring_cfg_id: 'cfg-tomb',
+          recurring_due_date: '2026-12-01',
+        });
+        assert(tomb);
+        assert.strictEqual(tomb.id, 21);
+        assert(tomb.deleted_at);
+
+        // 并发活跃冲突：includeDeleted=true 回查也返回活跃行
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('recurring_cfg_id = ?')) {
+              return [{ id: 22, user_id: 1, deleted_at: null, version: 0, pay_type: 1, amount: '100' }];
+            }
+            return undefined;
+          },
+          insert: async () => {
+            const err: any = new Error('Duplicate entry');
+            err.code = 'ER_DUP_ENTRY';
+            throw err;
+          },
+        });
+        const active = await ctx.service.bill.add({
+          user_id: 1,
+          pay_type: 1,
+          amount: 100,
+          date: '2026-12-01 12:00:00',
+          type_id: 1,
+          recurring_cfg_id: 'cfg-race',
+          recurring_due_date: '2026-12-01',
+        });
+        assert(active);
+        assert.strictEqual(active.id, 22);
+        assert(!active.deleted_at);
       });
     });
 

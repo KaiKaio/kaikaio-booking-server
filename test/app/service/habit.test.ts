@@ -33,8 +33,10 @@ describe('test/app/service/habit.test.ts', () => {
       assert.deepStrictEqual(result, [ '2026-03-01', '2026-03-03', '2026-03-10' ]);
       assert.strictEqual(captured.length, 2);
       assert(captured[0].sql.includes('MIN(date)'));
+      assert(captured[0].sql.includes('deleted_at IS NULL'));
       assert.deepStrictEqual(captured[0].params, [ 1 ]);
       assert(captured[1].sql.includes('date >= ? AND date < ?'));
+      assert(captured[1].sql.includes('deleted_at IS NULL'));
       assert(!captured[1].sql.includes('DATE(date) AS day'));
       assert.strictEqual(captured[1].params[0], 1);
       assert.strictEqual(captured[1].params[1], '2026-03-01 00:00:00');

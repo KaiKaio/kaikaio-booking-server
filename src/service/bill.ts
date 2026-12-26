@@ -1,5 +1,10 @@
 import { Service } from 'egg';
+import dayjs from 'dayjs';
 import { Bill, MysqlResult } from '../types';
+import { formatBillDateTime } from '../utils/billDate';
+
+// 回收站保留天数：超过该天数的墓碑由 trashList/delete 惰性清除（purgeExpired）
+export const TRASH_RETENTION_DAYS = 30;
 
 interface ListParams {
   id: number;
@@ -42,6 +47,37 @@ export interface TypeBreakdownItem {
   amount: number;
 }
 
+export interface TrashListParams {
+  id: number; // user_id（沿用 list 的命名习惯）
+  book_id?: number;
+  pageNum?: number;
+  pageSize?: number;
+}
+
+export interface TrashListResult {
+  list: (Bill & { expire_at?: string })[];
+  total: number;
+}
+
+export interface TombstoneResult {
+  id: number;
+  book_id?: number;
+  deleted_at: string | null;
+  version: number;
+  client_local_id?: string;
+  alreadyDeleted?: boolean;
+}
+
+export type RestoreResult =
+  | { status: 'restored' | 'already_active'; bill: Bill }
+  | { status: 'not_found' }
+  | { status: 'expired' };
+
+export type PurgeResult =
+  | { status: 'purged' }
+  | { status: 'not_found' }
+  | { status: 'not_in_trash' };
+
 // pay_type 归一化：仅接受 1（支出）/ 2（收入），其余一律返回 0
 export function normalizePayType(v: unknown): number {
   const n = Number(v);
@@ -54,13 +90,34 @@ export function normalizeAmount(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-// 账单行出口归一化：统一 pay_type / amount 运行时类型
+// 账单行出口归一化：统一 pay_type / amount / version 运行时类型，并格式化 Date 类型的 deleted_at
 function normalizeBillRow(row: Bill | null): Bill | null {
   if (!row) return null;
-  return {
+  const normalized: Bill = {
     ...row,
     pay_type: normalizePayType(row.pay_type),
     amount: normalizeAmount(row.amount),
+  };
+  if (row.version !== undefined) {
+    normalized.version = Number(row.version) || 0;
+  }
+  const rawDeletedAt = (row as any).deleted_at;
+  if (rawDeletedAt instanceof Date) {
+    normalized.deleted_at = formatBillDateTime(rawDeletedAt);
+  }
+  return normalized;
+}
+
+function toTombstoneResult(row: any, alreadyDeleted = false): TombstoneResult {
+  return {
+    id: row.id,
+    book_id: row.book_id,
+    deleted_at: row.deleted_at != null ? formatBillDateTime(row.deleted_at) : null,
+    version: Number(row.version) || 0,
+    ...(row.client_local_id !== undefined && row.client_local_id !== null
+      ? { client_local_id: row.client_local_id }
+      : {}),
+    ...(alreadyDeleted ? { alreadyDeleted: true } : {}),
   };
 }
 
@@ -98,8 +155,8 @@ export default class BillService extends Service {
     const safePageSize = parseInt(String(pageSize)) || 10;
     const safeTypeId = parseInt(String(type_id)) || 0;
 
-    // 构建 WHERE 条件
-    const whereConditions = [ 'user_id = ?', 'book_id = ?' ];
+    // 构建 WHERE 条件（统一排除回收站墓碑，墓碑仅由回收站接口/墓碑回包可见）
+    const whereConditions = [ 'user_id = ?', 'book_id = ?', 'deleted_at IS NULL' ];
     const params: (string | number)[] = [ id, safeBookId ];
 
     if (safeTypeId) {
@@ -117,7 +174,7 @@ export default class BillService extends Service {
     const mainWhereConditions = whereConditions.map(condition => `b.${condition}`);
     let sql = `
       SELECT b.id, b.book_id, b.pay_type, b.amount, DATE_FORMAT(b.date, '%Y-%m-%d %H:%i:%s') AS date, b.type_id,
-             COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name, b.remark
+             COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name, b.remark, b.version
       FROM bill b
       LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
       WHERE ${mainWhereConditions.join(' AND ')}
@@ -163,6 +220,7 @@ export default class BillService extends Service {
         ...row,
         pay_type: normalizePayType(row.pay_type),
         amount: normalizeAmount(row.amount),
+        ...(row.version !== undefined ? { version: Number(row.version) || 0 } : {}),
       }));
       const normalizedExpenseTotal = expenseTotal.map((row: any) => ({
         ...row,
@@ -199,7 +257,7 @@ export default class BillService extends Service {
                SUM(b.amount) AS amount
         FROM bill b
         LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
-        WHERE b.user_id = ? AND b.book_id = ? AND b.date BETWEEN ? AND ?
+        WHERE b.user_id = ? AND b.book_id = ? AND b.date BETWEEN ? AND ? AND b.deleted_at IS NULL
         GROUP BY b.type_id, type_name, b.pay_type
         ORDER BY amount DESC
       `;
@@ -229,7 +287,7 @@ export default class BillService extends Service {
     const { app } = this;
     const safeBookId = Number(book_id) || 0;
     try {
-      let sql = "SELECT DATE_FORMAT(MIN(date), '%Y-%m-%d') as EarliestDate FROM bill WHERE user_id = ? AND book_id = ?";
+      let sql = "SELECT DATE_FORMAT(MIN(date), '%Y-%m-%d') as EarliestDate FROM bill WHERE user_id = ? AND book_id = ? AND deleted_at IS NULL";
       const params: (string | number)[] = [ user_id, safeBookId ];
 
       if (type_id) {
@@ -258,7 +316,7 @@ export default class BillService extends Service {
     const { app } = this;
     const safeBookId = Number(book_id) || 0;
     try {
-      let sql = 'SELECT DISTINCT YEAR(date) as year, MONTH(date) as month FROM bill WHERE user_id = ? AND book_id = ?';
+      let sql = 'SELECT DISTINCT YEAR(date) as year, MONTH(date) as month FROM bill WHERE user_id = ? AND book_id = ? AND deleted_at IS NULL';
       const params: (string | number)[] = [ user_id, safeBookId ];
 
       if (type_id) {
@@ -288,26 +346,28 @@ export default class BillService extends Service {
         const existing = await this.findByClientLocalId(params.user_id, params.client_local_id);
         if (existing) return normalizeBillRow(existing);
       }
-      // 仅非空时才写入 client_local_id，空/undefined 时保持历史行为
+      // 仅非空时才写入 client_local_id，空/undefined 时保持历史行为；deleted_at/version 由列默认值落库
       const insertParams: Bill = { ...params, book_id: safeBookId };
       if (!insertParams.client_local_id) {
         delete insertParams.client_local_id;
       }
+      delete insertParams.deleted_at;
+      delete insertParams.version;
       const result = await app.mysql.insert('bill', insertParams);
       if (result && result.insertId) {
-        const bill = await app.mysql.get('bill', { id: result.insertId, user_id: params.user_id });
+        const bill = await app.mysql.get('bill', { id: result.insertId, user_id: params.user_id, deleted_at: null });
         return normalizeBillRow(bill as Bill | null);
       }
       return null;
     } catch (error: any) {
-      // client_local_id 唯一键冲突（并发重复提交）：回查并返回已存在账单，实现幂等
+      // client_local_id 唯一键冲突：回查（含墓碑）区分并发重复与已删墓碑冲突
       if (error.code === 'ER_DUP_ENTRY' && params.client_local_id) {
-        const existing = await this.findByClientLocalId(params.user_id, params.client_local_id);
+        const existing = await this.findByClientLocalId(params.user_id, params.client_local_id, true);
         return normalizeBillRow(existing);
       }
-      // 周期账单唯一键冲突（并发重复提交）：返回已存在的账单，实现幂等
+      // 周期账单唯一键冲突：回查（含墓碑）区分并发重复与已删墓碑冲突
       if (error.code === 'ER_DUP_ENTRY' && params.recurring_cfg_id && params.recurring_due_date) {
-        const existing = await this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date, safeBookId);
+        const existing = await this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date, safeBookId, true);
         return normalizeBillRow(existing);
       }
       this.logger.error('Service - Bill - add - Error:', error.message);
@@ -315,14 +375,15 @@ export default class BillService extends Service {
     }
   }
 
-  // 按 (用户, client_local_id) 查重，用于普通账单新增幂等
-  async findByClientLocalId(user_id: string | number, client_local_id: string): Promise<Bill | null> {
+  // 按 (用户, client_local_id) 查重，用于普通账单新增幂等；includeDeleted=true 时用于墓碑冲突诊断
+  async findByClientLocalId(user_id: string | number, client_local_id: string, includeDeleted = false): Promise<Bill | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
+      const deletedFilter = includeDeleted ? '' : ' AND deleted_at IS NULL';
       const sql = `
         SELECT * FROM bill
-        WHERE user_id = ? AND client_local_id = ?
+        WHERE user_id = ? AND client_local_id = ?${deletedFilter}
         LIMIT 1
       `;
       const result = await app.mysql.query(sql, [ user_id, client_local_id ]);
@@ -333,20 +394,22 @@ export default class BillService extends Service {
     }
   }
 
-  // 按 (用户, 账本, 周期配置 id, 账期) 查重，用于周期账单幂等生成
+  // 按 (用户, 账本, 周期配置 id, 账期) 查重，用于周期账单幂等生成；includeDeleted=true 时用于墓碑冲突诊断
   async findRecurring(
     user_id: string | number,
     recurring_cfg_id: string,
     recurring_due_date: string,
-    book_id = 0
+    book_id = 0,
+    includeDeleted = false
   ): Promise<Bill | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     const safeBookId = Number(book_id) || 0;
     try {
+      const deletedFilter = includeDeleted ? '' : ' AND deleted_at IS NULL';
       const sql = `
         SELECT * FROM bill
-        WHERE user_id = ? AND book_id = ? AND recurring_cfg_id = ? AND recurring_due_date = ?
+        WHERE user_id = ? AND book_id = ? AND recurring_cfg_id = ? AND recurring_due_date = ?${deletedFilter}
         LIMIT 1
       `;
       const result = await app.mysql.query(sql, [ user_id, safeBookId, recurring_cfg_id, recurring_due_date ]);
@@ -374,7 +437,7 @@ export default class BillService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      const result = await app.mysql.get('bill', { id, user_id });
+      const result = await app.mysql.get('bill', { id, user_id, deleted_at: null });
       return normalizeBillRow(result as Bill | null);
     } catch (error: any) {
       this.logger.error('Service - Bill - detail - Error:', error.message);
@@ -385,34 +448,43 @@ export default class BillService extends Service {
   async update(params: Bill): Promise<Bill | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    // 字段白名单硬编码列名（绝不包含 id/user_id/book_id/deleted_at/version），值全部走占位符
+    const whitelist = [
+      'amount',
+      'type_id',
+      'type_name',
+      'date',
+      'pay_type',
+      'remark',
+      'create_time',
+      'recurring_cfg_id',
+      'recurring_due_date',
+    ] as const;
     try {
-      const updateRow: Partial<Bill> = {};
-      if (params.amount !== undefined) updateRow.amount = params.amount;
-      if (params.type_id !== undefined) updateRow.type_id = params.type_id;
-      if (params.type_name !== undefined) updateRow.type_name = params.type_name;
-      if (params.date !== undefined) updateRow.date = params.date;
-      if (params.pay_type !== undefined) updateRow.pay_type = params.pay_type;
-      if (params.remark !== undefined) updateRow.remark = params.remark;
-      if (params.create_time !== undefined) updateRow.create_time = params.create_time;
-      if (params.recurring_cfg_id !== undefined) {
-        updateRow.recurring_cfg_id = params.recurring_cfg_id;
-      }
-      if (params.recurring_due_date !== undefined) {
-        updateRow.recurring_due_date = params.recurring_due_date;
-      }
-      const result = await app.mysql.update(
-        'bill',
-        updateRow,
-        {
-          where: {
-            id: params.id,
-            user_id: params.user_id,
-          },
+      const setClauses: string[] = [];
+      const values: any[] = [];
+      for (const field of whitelist) {
+        if (params[field] !== undefined) {
+          setClauses.push(`${field} = ?`);
+          values.push(params[field]);
         }
-      );
-      if (result.affectedRows === 0) return null;
-      const bill = await app.mysql.get('bill', { id: params.id, user_id: params.user_id });
-      return normalizeBillRow(bill as Bill | null);
+      }
+
+      const selectActiveSql = 'SELECT * FROM bill WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1';
+      const selectParams = [ params.id, params.user_id ];
+
+      // 白名单字段全空时不做无意义 UPDATE/version 递增，直接返回当前活跃行
+      if (setClauses.length > 0) {
+        const updateSql = `
+          UPDATE bill SET ${setClauses.join(', ')}, version = version + 1
+          WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+        `;
+        const result: any = await app.mysql.query(updateSql, [ ...values, ...selectParams ]);
+        if (!result || result.affectedRows === 0) return null;
+      }
+
+      const rows: any[] = await app.mysql.query(selectActiveSql, selectParams);
+      return rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
     } catch (error: any) {
       this.logger.error('Service - Bill - update - Error:', error.message);
       // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 才返回 null（404）
@@ -420,19 +492,190 @@ export default class BillService extends Service {
     }
   }
 
-  async delete(id: number, user_id: number): Promise<MysqlResult | null> {
+  // 软删除到回收站；已在本用户回收站中的账单重复删除幂等返回墓碑（alreadyDeleted=true），不存在返回 null
+  async delete(id: number, user_id: number): Promise<TombstoneResult | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    const tombstoneSelectSql = 'SELECT id, book_id, deleted_at, version, client_local_id FROM bill WHERE id = ? AND user_id = ? LIMIT 1';
+    const softDeleteSql = `
+      UPDATE bill SET deleted_at = ?, version = version + 1
+      WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+    `;
+
+    const runSoftDelete = async (): Promise<number> => {
+      const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
+      const result: any = await app.mysql.query(softDeleteSql, [ now, id, user_id ]);
+      return result ? Number(result.affectedRows) || 0 : 0;
+    };
+
+    try {
+      // 惰性清理本用户过期墓碑（内部 catch 不阻断删除主流程）
+      await this.purgeExpired(user_id);
+
+      const affected = await runSoftDelete();
+      if (affected === 1) {
+        const rows: any[] = await app.mysql.query(tombstoneSelectSql, [ id, user_id ]);
+        if (rows && rows.length > 0) return toTombstoneResult(rows[0]);
+        // 刚 UPDATE 命中理论上必存在；极端情况下返回已知时间兜底
+        return { id, deleted_at: dayjs().format('YYYY-MM-DD HH:mm:ss'), version: 1 };
+      }
+
+      const rows: any[] = await app.mysql.query(tombstoneSelectSql, [ id, user_id ]);
+      if (!rows || rows.length === 0) return null;
+      if (rows[0].deleted_at != null) {
+        return toTombstoneResult(rows[0], true);
+      }
+
+      // 并发 delete/restore 极窄窗口：行仍活跃，重试 UPDATE 一次
+      const retryAffected = await runSoftDelete();
+      if (retryAffected === 1) {
+        const retryRows: any[] = await app.mysql.query(tombstoneSelectSql, [ id, user_id ]);
+        if (retryRows && retryRows.length > 0) return toTombstoneResult(retryRows[0]);
+      } else {
+        const againRows: any[] = await app.mysql.query(tombstoneSelectSql, [ id, user_id ]);
+        if (againRows && againRows.length > 0 && againRows[0].deleted_at != null) {
+          return toTombstoneResult(againRows[0], true);
+        }
+      }
+      throw new Error('Concurrent soft delete conflict');
+    } catch (error: any) {
+      this.logger.error('Service - Bill - delete - Error:', error.message);
+      // 数据库异常向上抛，由 controller 统一回 500
+      throw error;
+    }
+  }
+
+  // 恢复回收站账单：未过期墓碑 UPDATE 恢复；已活跃幂等返回不重复加版本；过期返回 expired（不物理删）
+  async restore(id: number, user_id: number): Promise<RestoreResult | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      const result = await app.mysql.delete('bill', {
-        id,
-        user_id,
-      });
-      return result;
+      const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
+      const updateResult: any = await app.mysql.query(
+        `
+          UPDATE bill SET deleted_at = NULL, version = version + 1
+          WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at >= ?
+        `,
+        [ id, user_id, cutoff ]
+      );
+
+      if (updateResult && updateResult.affectedRows === 1) {
+        const rows: any[] = await app.mysql.query(
+          'SELECT * FROM bill WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
+          [ id, user_id ]
+        );
+        const bill = rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
+        return bill ? { status: 'restored', bill } : null;
+      }
+
+      const rows: any[] = await app.mysql.query(
+        'SELECT * FROM bill WHERE id = ? AND user_id = ? LIMIT 1',
+        [ id, user_id ]
+      );
+      if (!rows || rows.length === 0) return { status: 'not_found' };
+      const row = rows[0];
+      if (row.deleted_at == null) {
+        return { status: 'already_active', bill: normalizeBillRow(row as Bill) as Bill };
+      }
+      // 非空 deleted_at 且未命中 deleted_at >= cutoff，即已过期（不立即物理删，保持 410 语义稳定）
+      return { status: 'expired' };
     } catch (error: any) {
-      this.logger.error('Service - Bill - delete - Error:', error.message);
-      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 由 controller 回 404
+      this.logger.error('Service - Bill - restore - Error:', error.message);
       throw error;
+    }
+  }
+
+  // 彻底删除回收站中的墓碑（释放唯一键）；活跃行拒绝删除
+  async purge(id: number, user_id: number): Promise<PurgeResult | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    try {
+      const result: any = await app.mysql.query(
+        'DELETE FROM bill WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL',
+        [ id, user_id ]
+      );
+      if (result && result.affectedRows === 1) {
+        return { status: 'purged' };
+      }
+
+      const rows: any[] = await app.mysql.query(
+        'SELECT id, deleted_at FROM bill WHERE id = ? AND user_id = ? LIMIT 1',
+        [ id, user_id ]
+      );
+      if (!rows || rows.length === 0) return { status: 'not_found' };
+      if (rows[0].deleted_at == null) return { status: 'not_in_trash' };
+      return { status: 'not_found' };
+    } catch (error: any) {
+      this.logger.error('Service - Bill - purge - Error:', error.message);
+      throw error;
+    }
+  }
+
+  // 惰性清除超过保留期的墓碑；失败内部记日志并返回 0，不阻断主流程
+  async purgeExpired(user_id: number): Promise<number> {
+    if (!this.checkDatabase()) return 0;
+    const { app } = this;
+    try {
+      const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
+      const result: any = await app.mysql.query(
+        'DELETE FROM bill WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?',
+        [ user_id, cutoff ]
+      );
+      return result ? Number(result.affectedRows) || 0 : 0;
+    } catch (error: any) {
+      this.logger.error('Service - Bill - purgeExpired - Error:', error.message);
+      return 0;
+    }
+  }
+
+  // 回收站分页列表（仅本用户、指定账本、30 天保留窗口内墓碑）
+  async trashList(params: TrashListParams): Promise<TrashListResult | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    try {
+      // purgeExpired 内部已捕获异常并记日志，不会阻断后续列表查询
+      await this.purgeExpired(params.id);
+
+      const safeBookId = Number(params.book_id) || 0;
+      const page = Math.max(1, parseInt(String(params.pageNum)) || 1);
+      const pageSize = Math.min(100, Math.max(1, parseInt(String(params.pageSize)) || 10));
+      const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
+
+      // INTERVAL 后常量来自代码常量 TRASH_RETENTION_DAYS（非用户入参），保持 SQL 参数仅绑定值
+      const countSql = `
+        SELECT COUNT(*) AS total FROM bill b
+        WHERE b.user_id = ? AND b.book_id = ? AND b.deleted_at IS NOT NULL AND b.deleted_at >= ?
+      `;
+      const listSql = `
+        SELECT b.id, b.book_id, b.pay_type, b.amount,
+               DATE_FORMAT(b.date, '%Y-%m-%d %H:%i:%s') AS date,
+               b.type_id, COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name,
+               b.remark, b.client_local_id, b.version,
+               DATE_FORMAT(b.deleted_at, '%Y-%m-%d %H:%i:%s') AS deleted_at,
+               DATE_FORMAT(DATE_ADD(b.deleted_at, INTERVAL ${TRASH_RETENTION_DAYS} DAY), '%Y-%m-%d %H:%i:%s') AS expire_at
+        FROM bill b
+        LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
+        WHERE b.user_id = ? AND b.book_id = ? AND b.deleted_at IS NOT NULL AND b.deleted_at >= ?
+        ORDER BY b.deleted_at DESC, b.id DESC
+        LIMIT ? OFFSET ?
+      `;
+
+      const [ countRows, rows ] = await Promise.all([
+        app.mysql.query(countSql, [ params.id, safeBookId, cutoff ]),
+        app.mysql.query(listSql, [ params.id, safeBookId, cutoff, pageSize, (page - 1) * pageSize ]),
+      ]);
+      const total = countRows && countRows.length > 0 ? Number(countRows[0].total) || 0 : 0;
+      const list = (rows || []).map((row: any) => ({
+        ...row,
+        pay_type: normalizePayType(row.pay_type),
+        amount: normalizeAmount(row.amount),
+        version: row.version !== undefined ? Number(row.version) || 0 : 0,
+      })) as (Bill & { expire_at?: string })[];
+
+      return { list, total };
+    } catch (error: any) {
+      this.logger.error('Service - Bill - trashList - Error:', error.message);
+      return null;
     }
   }
 
@@ -459,6 +702,7 @@ export default class BillService extends Service {
           AND book_id = ?
           AND pay_type = 1
           AND date BETWEEN ? AND ?
+          AND deleted_at IS NULL
         GROUP BY month
         ORDER BY month
       `;
@@ -473,16 +717,25 @@ export default class BillService extends Service {
     }
   }
 
-  // 账单移动账本（不支持修改 user_id/id）
+  // 账单移动账本（不支持修改 user_id/id；已删账单不可移动）
   async moveBook(id: number, user_id: number, book_id: number): Promise<Bill | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     const safeBookId = Number(book_id) || 0;
     try {
-      const result = await app.mysql.update('bill', { book_id: safeBookId }, { where: { id, user_id } });
-      if (result.affectedRows === 0) return null;
-      const bill = await app.mysql.get('bill', { id, user_id });
-      return normalizeBillRow(bill as Bill | null);
+      const result: any = await app.mysql.query(
+        `
+          UPDATE bill SET book_id = ?, version = version + 1
+          WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+        `,
+        [ safeBookId, id, user_id ]
+      );
+      if (!result || result.affectedRows === 0) return null;
+      const rows: any[] = await app.mysql.query(
+        'SELECT * FROM bill WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
+        [ id, user_id ]
+      );
+      return rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
     } catch (error: any) {
       this.logger.error('Service - Bill - moveBook - Error:', error.message);
       throw error;

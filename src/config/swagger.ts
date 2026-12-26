@@ -78,6 +78,7 @@ export default (): SwaggerOptions => {
               date: { type: 'string', format: 'date-time' },
               pay_type: { type: 'integer', enum: [ 1, 2 ], description: '1: 支出, 2: 收入' },
               remark: { type: 'string' },
+              version: { type: 'integer', description: '行版本号，每次写操作 +1' },
             },
           },
           BillType: {

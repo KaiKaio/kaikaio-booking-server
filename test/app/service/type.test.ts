@@ -103,6 +103,7 @@ describe('test/app/service/type.test.ts', () => {
         assert.strictEqual(calls.length, 2);
         assert(calls[0].sql.includes('UPDATE type SET name = ?'));
         assert(calls[1].sql.includes('UPDATE bill SET type_name = ?'));
+        assert(calls[1].sql.includes('version = version + 1'));
         assert.deepEqual(calls[1].params, [ '新餐饮', 1, 5 ]);
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);

@@ -71,4 +71,23 @@ interface RawBillRow extends RowDataPacket {
     assert.strictEqual(typeof normalizedAmount, 'number');
     assert(Number.isFinite(normalizedAmount));
   });
+
+  it('should have deleted_at/version columns and idx_user_book_deleted index after p9 migration', async function() {
+    if (!conn) {
+      this.skip();
+      return;
+    }
+    const [ deletedCol ] = await conn.query<RowDataPacket[]>("SHOW COLUMNS FROM bill LIKE 'deleted_at'");
+    assert.strictEqual(deletedCol.length, 1);
+    assert.strictEqual(deletedCol[0].Null, 'YES');
+    assert.strictEqual(deletedCol[0].Default, null);
+
+    const [ versionCol ] = await conn.query<RowDataPacket[]>("SHOW COLUMNS FROM bill LIKE 'version'");
+    assert.strictEqual(versionCol.length, 1);
+    assert.strictEqual(Number(versionCol[0].Default), 0);
+
+    const [ indexes ] = await conn.query<RowDataPacket[]>('SHOW INDEX FROM bill');
+    const indexNames = indexes.map((row: any) => row.Key_name);
+    assert(indexNames.includes('idx_user_book_deleted'));
+  });
 });

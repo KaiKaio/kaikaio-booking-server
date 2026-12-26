@@ -11,11 +11,25 @@ dayjs.extend(customParseFormat);
 const RECURRING_REMARK_RE = /^\[周期\].*\|cfg:([^|]+)\|due:(\d{4}-\d{2}-\d{2})$/;
 
 const formatBillOutput = (bill: any): any => {
-  return bill ? {
+  if (!bill) return bill;
+  return {
     ...bill,
     date: formatBillDateTime(bill.date),
-  } : bill;
+    ...(bill.deleted_at ? { deleted_at: formatBillDateTime(bill.deleted_at) } : {}),
+    ...(bill.expire_at ? { expire_at: formatBillDateTime(bill.expire_at) } : {}),
+  };
 };
+
+// 墓碑精简字段：避免把回收站完整内容当作活跃账单回给旧客户端
+const formatTombstone = (row: any): any => ({
+  id: row.id,
+  book_id: row.book_id,
+  deleted_at: row.deleted_at != null ? formatBillDateTime(row.deleted_at) : row.deleted_at,
+  version: row.version !== undefined ? Number(row.version) || 0 : 0,
+  ...(row.client_local_id !== undefined && row.client_local_id !== null
+    ? { client_local_id: row.client_local_id }
+    : {}),
+});
 
 const parseBookId = (v: unknown): number => {
   const n = Number(v);
@@ -28,6 +42,7 @@ export default class BillController extends Controller {
    * /api/bill/list:
    *   get:
    *     summary: 获取账单列表
+   *     description: 默认仅返回未删除账单（deleted_at IS NULL）；响应 Bill 含 version
    *     tags: [Bill]
    *     security:
    *       - BearerAuth: []
@@ -359,6 +374,8 @@ export default class BillController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       409:
+   *         description: 业务码 409（HTTP 仍 200）：周期账期或 client_local_id 命中回收站墓碑，账单已删除，不能重新创建
    */
   async add(): Promise<void> {
     const { ctx } = this;
@@ -454,6 +471,15 @@ export default class BillController extends Controller {
           code: 500,
           msg: '系统错误',
           data: null,
+        } as ApiResponse;
+        return;
+      }
+      if (result.deleted_at) {
+        // 唯一键命中回收站墓碑（并发窗口或离线重放）：不复活已删账单，返回 409 墓碑信号
+        ctx.body = {
+          code: 409,
+          msg: '账单已删除，不能重新创建',
+          data: formatTombstone(result),
         } as ApiResponse;
         return;
       }
@@ -614,6 +640,7 @@ export default class BillController extends Controller {
    * /api/bill/detail:
    *   get:
    *     summary: 获取账单详情
+   *     description: 已删除账单视为不存在（detail 返回 data=null）
    *     tags: [Bill]
    *     security:
    *       - BearerAuth: []
@@ -686,6 +713,7 @@ export default class BillController extends Controller {
    * /api/bill/update:
    *   post:
    *     summary: 更新账单
+   *     description: 已删除账单视为不存在（update 返回 code=404「记录不存在或无权修改」）
    *     tags: [Bill]
    *     security:
    *       - BearerAuth: []
@@ -800,7 +828,8 @@ export default class BillController extends Controller {
    * @swagger
    * /api/bill/delete:
    *   post:
-   *     summary: 删除账单
+   *     summary: 删除账单（软删除到回收站）
+   *     description: 软删除写入 deleted_at 并递增 version；已在本用户回收站中的账单重复删除仍返回 code=200 与同一墓碑（幂等，deleted_at 不变、version 不再增加）；不存在或他人账单返回 code=404「记录不存在或无权删除」
    *     tags: [Bill]
    *     security:
    *       - BearerAuth: []
@@ -817,11 +846,36 @@ export default class BillController extends Controller {
    *                 type: integer
    *     responses:
    *       200:
-   *         description: 删除成功
+   *         description: 删除成功或幂等命中已删账单，data 为 { id, book_id, deleted_at, version }（可选带 client_local_id）
    *         content:
    *           application/json:
    *             schema:
-   *               $ref: '#/components/schemas/ApiResponse'
+   *               type: object
+   *               properties:
+   *                 code:
+   *                   type: integer
+   *                   example: 200
+   *                 msg:
+   *                   type: string
+   *                   example: 请求成功
+   *                 data:
+   *                   type: object
+   *                   properties:
+   *                     id:
+   *                       type: integer
+   *                     book_id:
+   *                       type: integer
+   *                     deleted_at:
+   *                       type: string
+   *                       example: '2026-12-20 09:30:00'
+   *                     version:
+   *                       type: integer
+   *       400:
+   *         description: 参数错误（业务码 400）
+   *       404:
+   *         description: 记录不存在或无权删除（业务码 404）
+   *       500:
+   *         description: 系统错误（业务码 500）
    */
   async delete(): Promise<void> {
     const { ctx } = this;
@@ -847,16 +901,17 @@ export default class BillController extends Controller {
         return;
       }
 
-      const result = await ctx.service.bill.delete(id, user_id);
+      const result = await ctx.service.bill.delete(Number(id), user_id);
       if (!result) {
-        ctx.body = {
-          code: 500,
-          msg: '系统错误',
-          data: null,
-        } as ApiResponse;
-        return;
-      }
-      if (result.affectedRows === 0) {
+        // DB 不可用为 500；数据库正常但查无此行/他人账单返回 404（前端按幂等删除处理）
+        if (!ctx.app.mysql) {
+          ctx.body = {
+            code: 500,
+            msg: '系统错误',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
         ctx.body = {
           code: 404,
           msg: '记录不存在或无权删除',
@@ -867,8 +922,332 @@ export default class BillController extends Controller {
       ctx.body = {
         code: 200,
         msg: '请求成功',
+        data: formatTombstone(result),
+      } as ApiResponse;
+    } catch (error) {
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
         data: null,
       } as ApiResponse;
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/bill/trashList:
+   *   get:
+   *     summary: 回收站列表
+   *     description: 返回本用户指定账本 30 天保留期内的已删除账单（先惰性清理过期墓碑），按 deleted_at DESC, id DESC 排序
+   *     tags: [Bill]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *         description: 页码（默认 1）
+   *       - in: query
+   *         name: page_size
+   *         schema:
+   *           type: integer
+   *           default: 10
+   *         description: 每页数量（默认 10，上限 100）
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
+   *     responses:
+   *       200:
+   *         description: 查询成功，data 为 { total, totalPage, list }
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 code:
+   *                   type: integer
+   *                   example: 200
+   *                 msg:
+   *                   type: string
+   *                   example: 请求成功
+   *                 data:
+   *                   type: object
+   *                   properties:
+   *                     total:
+   *                       type: integer
+   *                     totalPage:
+   *                       type: integer
+   *                     list:
+   *                       type: array
+   *                       items:
+   *                         type: object
+   *                         properties:
+   *                           id:
+   *                             type: integer
+   *                           book_id:
+   *                             type: integer
+   *                           pay_type:
+   *                             type: integer
+   *                           amount:
+   *                             type: number
+   *                           date:
+   *                             type: string
+   *                           type_id:
+   *                             type: integer
+   *                           type_name:
+   *                             type: string
+   *                           remark:
+   *                             type: string
+   *                           client_local_id:
+   *                             type: string
+   *                           version:
+   *                             type: integer
+   *                           deleted_at:
+   *                             type: string
+   *                           expire_at:
+   *                             type: string
+   *       500:
+   *         description: 查询失败或系统错误（业务码 500）
+   */
+  async trashList(): Promise<void> {
+    const { ctx } = this;
+    try {
+      const user_id = ctx.state.user.userid;
+      const rawPage = parseInt(String(ctx.query.page || '')) || 1;
+      const rawPageSize = parseInt(String(ctx.query.page_size || '')) || 10;
+      const page = Math.max(1, rawPage);
+      const pageSize = Math.min(100, Math.max(1, rawPageSize));
+      const bookId = parseBookId(ctx.query.book_id);
+
+      const result = await ctx.service.bill.trashList({
+        id: user_id,
+        book_id: bookId,
+        pageNum: page,
+        pageSize,
+      });
+      if (!result) {
+        ctx.body = {
+          code: 500,
+          msg: '查询失败',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const totalNum = Number(result.total) || 0;
+      ctx.body = {
+        code: 200,
+        msg: '请求成功',
+        data: {
+          total: totalNum,
+          totalPage: Math.ceil(totalNum / pageSize),
+          list: (result.list || []).map(item => formatBillOutput(item)),
+        },
+      } as ApiResponse;
+    } catch (error) {
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/bill/restore:
+   *   post:
+   *     summary: 恢复回收站账单
+   *     description: 将 30 天保留期内的墓碑恢复为正常账单（version+1）；已恢复的账单重复调用幂等返回 200（不再递增 version）
+   *     tags: [Bill]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - id
+   *             properties:
+   *               id:
+   *                 type: integer
+   *                 description: 账单ID
+   *     responses:
+   *       200:
+   *         description: 恢复成功或已恢复幂等成功，data 为恢复后的完整账单（deleted_at=null）
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 参数错误（业务码 400）
+   *       404:
+   *         description: 记录不存在或无权恢复（业务码 404）
+   *       410:
+   *         description: 账单已超过30天保留期，无法恢复（业务码 410，HTTP 仍为 200）
+   *       500:
+   *         description: 系统错误（业务码 500）
+   */
+  async restore(): Promise<void> {
+    const { ctx } = this;
+    const { id } = ctx.request.body as { id?: number | string };
+
+    if (!id || !Number.isInteger(Number(id)) || Number(id) <= 0) {
+      ctx.body = {
+        code: 400,
+        msg: '参数错误',
+        data: null,
+      } as ApiResponse;
+      return;
+    }
+
+    try {
+      const user_id = ctx.state.user.userid;
+      const result = await ctx.service.bill.restore(Number(id), user_id);
+      if (!result) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      switch (result.status) {
+        case 'restored':
+        case 'already_active':
+          ctx.body = {
+            code: 200,
+            msg: '请求成功',
+            data: formatBillOutput(result.bill),
+          } as ApiResponse;
+          return;
+        case 'not_found':
+          ctx.body = {
+            code: 404,
+            msg: '记录不存在或无权恢复',
+            data: null,
+          } as ApiResponse;
+          return;
+        case 'expired':
+          ctx.body = {
+            code: 410,
+            msg: '账单已超过30天保留期，无法恢复',
+            data: null,
+          } as ApiResponse;
+          return;
+        default:
+          ctx.body = {
+            code: 500,
+            msg: '系统错误',
+            data: null,
+          } as ApiResponse;
+      }
+    } catch (error) {
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/bill/purge:
+   *   post:
+   *     summary: 彻底删除回收站账单
+   *     description: 物理删除回收站中的单条墓碑并释放唯一键，不可恢复；活跃账单不可直接彻底删除
+   *     tags: [Bill]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - id
+   *             properties:
+   *               id:
+   *                 type: integer
+   *                 description: 账单ID
+   *     responses:
+   *       200:
+   *         description: 彻底删除成功，data 为 { id }
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 参数错误或「仅回收站中的账单可彻底删除」（业务码 400）
+   *       404:
+   *         description: 记录不存在或无权删除（业务码 404）
+   *       500:
+   *         description: 系统错误（业务码 500）
+   */
+  async purge(): Promise<void> {
+    const { ctx } = this;
+    const { id } = ctx.request.body as { id?: number | string };
+
+    if (!id) {
+      ctx.body = {
+        code: 400,
+        msg: '参数错误',
+        data: null,
+      } as ApiResponse;
+      return;
+    }
+
+    try {
+      const user_id = ctx.state.user.userid;
+      const result = await ctx.service.bill.purge(Number(id), user_id);
+      if (!result) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      switch (result.status) {
+        case 'purged':
+          ctx.body = {
+            code: 200,
+            msg: '请求成功',
+            data: { id: Number(id) },
+          } as ApiResponse;
+          return;
+        case 'not_in_trash':
+          ctx.body = {
+            code: 400,
+            msg: '仅回收站中的账单可彻底删除',
+            data: null,
+          } as ApiResponse;
+          return;
+        case 'not_found':
+          ctx.body = {
+            code: 404,
+            msg: '记录不存在或无权删除',
+            data: null,
+          } as ApiResponse;
+          return;
+        default:
+          ctx.body = {
+            code: 500,
+            msg: '系统错误',
+            data: null,
+          } as ApiResponse;
+      }
     } catch (error) {
       ctx.body = {
         code: 500,
@@ -1264,6 +1643,7 @@ export default class BillController extends Controller {
    * /api/bill/moveBook:
    *   post:
    *     summary: 移动账单到指定账本
+   *     description: 已删除账单视为不存在（moveBook 返回 code=404「记录不存在或无权修改」）
    *     tags: [Bill]
    *     security:
    *       - BearerAuth: []

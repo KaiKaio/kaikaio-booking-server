@@ -25,7 +25,7 @@ export default class HabitService extends Service {
     const { app } = this;
     try {
       // 先取最早账单日（MIN(date) 可走 (user_id, date) 索引）
-      const minSql = 'SELECT MIN(date) AS min_date FROM bill WHERE user_id = ?';
+      const minSql = 'SELECT MIN(date) AS min_date FROM bill WHERE user_id = ? AND deleted_at IS NULL';
       const minResult = await app.mysql.query(minSql, [ user_id ]);
       const minDate = minResult && minResult.length ? (minResult[0] as any).min_date : null;
       // 无账单直接返回空数组，保持与原 DISTINCT 查询一致的行为
@@ -36,7 +36,7 @@ export default class HabitService extends Service {
       const end = dayjs().add(1, 'day').format('YYYY-MM-DD 00:00:00');
       const rangeSql = `
         SELECT MIN(date) AS day FROM bill
-        WHERE user_id = ? AND date >= ? AND date < ?
+        WHERE user_id = ? AND date >= ? AND date < ? AND deleted_at IS NULL
         GROUP BY DATE(date)
         ORDER BY MIN(date)
       `;

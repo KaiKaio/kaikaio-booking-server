@@ -193,7 +193,7 @@ export default class BudgetService extends Service {
       const totalSql = `
         SELECT COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ?
+        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ? AND deleted_at IS NULL
       `;
       const totalRows = await app.mysql.query(totalSql, rangeParams);
       const total = Number(totalRows[0].total) || 0;
@@ -201,7 +201,7 @@ export default class BudgetService extends Service {
       const categorySql = `
         SELECT type_id, COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ?
+        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ? AND deleted_at IS NULL
         GROUP BY type_id
       `;
       const categoryRows = await app.mysql.query(categorySql, rangeParams);
@@ -479,7 +479,7 @@ export default class BudgetService extends Service {
       const expenseSql = `
         SELECT DATE_FORMAT(date, '%Y-%m') AS month, COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ?
+        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ? AND deleted_at IS NULL
         GROUP BY DATE_FORMAT(date, '%Y-%m')
       `;
       const expenseRows: any[] = await app.mysql.query(expenseSql, [ user_id, safeBookId, rangeStart, rangeEnd ]);

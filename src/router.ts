@@ -44,6 +44,9 @@ export default (app: Application): void => {
   router.get('/api/bill/getMonthList', _jwt, controller.bill.getMonthList); // 查询月份列表
   router.get('/api/bill/queyBillByMonthly', _jwt, controller.bill.queyBillByMonthly);
   router.post('/api/bill/moveBook', _jwt, controller.bill.moveBook); // 账单移动账本
+  router.get('/api/bill/trashList', _jwt, controller.bill.trashList); // 回收站列表
+  router.post('/api/bill/restore', _jwt, controller.bill.restore); // 恢复回收站账单
+  router.post('/api/bill/purge', _jwt, controller.bill.purge); // 彻底删除回收站账单
 
   router.get('/api/books/list', _jwt, controller.books.list); // 获取账本列表
   router.post('/api/books/add', _jwt, controller.books.add); // 添加账本

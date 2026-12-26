@@ -204,6 +204,8 @@ describe('test/app/service/books.test.ts', () => {
         assert(calls[0].sql.includes('FOR UPDATE'));
         assert.deepStrictEqual(calls[0].params, [ 5, 1 ]);
         assert(calls[1].sql.includes('UPDATE bill SET book_id = 0'));
+        assert(calls[1].sql.includes('version = version + 1'));
+        assert(!calls[1].sql.includes('deleted_at'));
         assert.deepStrictEqual(calls[1].params, [ 1, 5 ]);
         assert(calls[2].sql.includes('DELETE FROM books'));
         assert.deepStrictEqual(calls[2].params, [ 5, 1 ]);

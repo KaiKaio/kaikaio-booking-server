@@ -90,7 +90,7 @@ export default class BooksService extends Service {
           return null;
         }
         const moveResult = await tx.query(
-          'UPDATE bill SET book_id = 0 WHERE user_id = ? AND book_id = ?',
+          'UPDATE bill SET book_id = 0, version = version + 1 WHERE user_id = ? AND book_id = ?',
           [ user_id, id ]
         );
         const movedBills = Number(moveResult && moveResult.affectedRows) || 0;

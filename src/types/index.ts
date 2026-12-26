@@ -31,6 +31,12 @@ export interface Bill {
   create_time?: number;
   recurring_cfg_id?: string | null; // 周期账单配置ID（remark 中提取）
   recurring_due_date?: string | null; // 周期账单账期 YYYY-MM-DD
+  deleted_at?: string | null; // 软删除时间（"YYYY-MM-DD HH:mm:ss"）；null/未返回=正常
+  version?: number; // 行版本号，每次写操作 +1；新插入为 0
+}
+
+export interface TrashBill extends Bill {
+  expire_at: string;
 }
 
 // 预算配置类型

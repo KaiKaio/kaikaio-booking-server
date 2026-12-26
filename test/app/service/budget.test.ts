@@ -53,6 +53,7 @@ describe('test/app/service/budget.test.ts', () => {
       assert(result);
       assert.strictEqual(captured.length, 2);
       assert(captured[0].sql.includes('date >= ? AND date < ?'));
+      assert(captured.every(c => c.sql.includes('deleted_at IS NULL')));
       assert(!captured[0].sql.includes("DATE_FORMAT(date, '%Y-%m') = ?"));
       assert.deepStrictEqual(captured[0].params, [ 1, 0, '2026-12-01 00:00:00', '2027-01-01 00:00:00' ]); // issue #33 新增 book_id 参数
       assert.deepStrictEqual(captured[1].params, [ 1, 0, '2026-12-01 00:00:00', '2027-01-01 00:00:00' ]); // issue #33 新增 book_id 参数
@@ -379,6 +380,7 @@ describe('test/app/service/budget.test.ts', () => {
 
         const billQueries = captured.filter(q => q.sql.includes('FROM bill'));
         assert.strictEqual(billQueries.length, 1);
+        assert(billQueries[0].sql.includes('deleted_at IS NULL'));
         assert.deepStrictEqual(billQueries[0].params, [ 1, 0, '2026-01-01 00:00:00', '2026-04-01 00:00:00' ]); // issue #33 新增 book_id 参数
         const snapshotQueries = captured.filter(q => q.sql.includes('BETWEEN'));
         assert.strictEqual(snapshotQueries.length, 1);

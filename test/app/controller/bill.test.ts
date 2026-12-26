@@ -330,14 +330,16 @@ describe('test/app/controller/bill.test.ts', () => {
         const token = createToken(1);
         mock(app, 'mysql', {
           query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('SELECT * FROM bill')) {
+              return [{ id: 1, user_id: 1, pay_type: '1', amount: 50, date: new Date(2026, 7, 1, 12, 0, 0), type_id: '1', type_name: '餐饮', deleted_at: null, version: 1 }];
+            }
             if (sql.includes('SELECT COUNT(*)')) return [{ 'COUNT(*)': 1 }];
             if (sql.includes('SUM(amount)') && sql.includes('pay_type = ?')) {
               return [{ 'SUM(amount)': 0 }];
             }
             return [{ id: 1, pay_type: '1', amount: 50, date: new Date(2026, 7, 1, 12, 0, 0), type_id: '1', type_name: '餐饮' }];
           },
-          update: async () => ({ affectedRows: 1 }),
-          get: async () => ({ id: 1, date: new Date(2026, 7, 1, 12, 0, 0) }),
         });
 
         const listRes = await app.httpRequest()
@@ -404,16 +406,23 @@ describe('test/app/controller/bill.test.ts', () => {
       it('should update bill successfully', async () => {
         const token = createToken(1);
         mock(app, 'mysql', {
-          update: async () => ({ affectedRows: 1 }),
-          get: async () => ({
-            id: 1,
-            user_id: 1,
-            amount: 200,
-            type_id: '1',
-            type_name: 'x',
-            pay_type: '1',
-            date: '2026-03-18 00:00:00',
-          }),
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 1,
+                user_id: 1,
+                amount: 200,
+                type_id: '1',
+                type_name: 'x',
+                pay_type: '1',
+                date: '2026-03-18 00:00:00',
+                deleted_at: null,
+                version: 1,
+              }];
+            }
+            return [];
+          },
         });
         const res = await app.httpRequest()
           .post('/api/bill/update')
@@ -431,11 +440,35 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.msg === '请求成功');
       });
 
+      it('should return 404 when bill is deleted or not found', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({
+            id: 1,
+            amount: 200,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: '2026-03-18',
+          });
+        assert.strictEqual(res.body.code, 404);
+        assert.strictEqual(res.body.msg, '记录不存在或无权修改');
+      });
+
       it('should return 500 when database throws', async () => {
         const token = createToken(1);
         mock(app, 'mysql', {
-          update: async () => {
-            throw new Error('db down');
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) throw new Error('db down');
+            return [];
           },
         });
         const res = await app.httpRequest()
@@ -467,21 +500,70 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.msg === '参数错误');
       });
 
-      it('should delete bill successfully', async () => {
+      it('should return 401 when token is missing', async () => {
+        const res = await app.httpRequest()
+          .post('/api/bill/delete')
+          .send({ id: 1 });
+        assert(res.status === 401);
+      });
+
+      it('should soft delete bill and return tombstone', async () => {
         const token = createToken(1);
-        mock(app, 'mysql', { delete: async () => ({ affectedRows: 1 }) });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('SELECT id, book_id, deleted_at')) {
+              return [{ id: 1, book_id: 0, deleted_at: '2026-12-26 10:00:00', version: '1', client_local_id: 'loc-1' }];
+            }
+            return [];
+          },
+        });
         const res = await app.httpRequest()
           .post('/api/bill/delete')
           .set('Authorization', token)
           .send({ id: 1 });
         assert(res.status === 200);
-        assert(res.body.code === 200);
-        assert(res.body.msg === '请求成功');
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.msg, '请求成功');
+        assert.strictEqual(res.body.data.id, 1);
+        assert.strictEqual(res.body.data.deleted_at, '2026-12-26 10:00:00');
+        assert.strictEqual(res.body.data.version, 1);
+        assert.strictEqual(res.body.data.book_id, 0);
+        assert(!('remark' in res.body.data));
+      });
+
+      it('delete() should return 200 tombstone on repeated offline delete', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT id, book_id, deleted_at')) {
+              return [{ id: 1, book_id: 0, deleted_at: '2026-12-20 09:30:00', version: '3' }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/delete')
+          .set('Authorization', token)
+          .send({ id: 1 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.deleted_at, '2026-12-20 09:30:00');
+        assert.strictEqual(res.body.data.version, 3);
       });
 
       it('should return 404 when bill does not exist', async () => {
         const token = createToken(1);
-        mock(app, 'mysql', { delete: async () => ({ affectedRows: 0 }) });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
+          },
+        });
         const res = await app.httpRequest()
           .post('/api/bill/delete')
           .set('Authorization', token)
@@ -494,8 +576,10 @@ describe('test/app/controller/bill.test.ts', () => {
       it('should return 500 when database throws', async () => {
         const token = createToken(1);
         mock(app, 'mysql', {
-          delete: async () => {
-            throw new Error('db down');
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) throw new Error('db down');
+            return [];
           },
         });
         const res = await app.httpRequest()
@@ -505,6 +589,293 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 500);
         assert(res.body.msg === '系统错误');
+      });
+    });
+
+    describe('trashList()', () => {
+      it('should return 401 without token', async () => {
+        const res = await app.httpRequest().get('/api/bill/trashList');
+        assert(res.status === 401);
+      });
+
+      it('should pass default page=1/page_size=10/book_id=0 and return empty result shape', async () => {
+        const token = createToken(1);
+        const listParamsList: any[][] = [];
+        const sqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            sqls.push(sql);
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('COUNT(*)')) return [{ total: 0 }];
+            // 只捕获账单列表查询；jwtErr 中间件的 user_session 查询不算（按 SQL 特征定位）
+            if (sql.includes('FROM bill')) listParamsList.push(params);
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/trashList')
+          .set('Authorization', token);
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.deepStrictEqual(res.body.data, { total: 0, totalPage: 0, list: [] });
+        assert.strictEqual(listParamsList.length, 1);
+        assert.deepStrictEqual(listParamsList[0].slice(0, 2), [ 1, 0 ]);
+        assert.strictEqual(listParamsList[0][3], 10);
+        assert.strictEqual(listParamsList[0][4], 0);
+        assert(sqls.some(sql => sql.includes('DELETE FROM bill WHERE user_id = ?')));
+        assert(sqls.some(sql => sql.includes('ORDER BY b.deleted_at DESC, b.id DESC')));
+      });
+
+      it('should pass pagination params and format list items', async () => {
+        const token = createToken(1);
+        let listParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('COUNT(*)')) return [{ total: 21 }];
+            if (sql.includes('ORDER BY')) {
+              listParams = params;
+              return [{
+                id: 101,
+                book_id: 5,
+                pay_type: '1',
+                amount: '25.50',
+                date: '2026-12-01 12:00:00',
+                type_id: 2,
+                type_name: '餐饮',
+                remark: '午餐',
+                client_local_id: 'local-abc',
+                version: '2',
+                deleted_at: '2026-12-20 09:30:00',
+                expire_at: '2027-01-19 09:30:00',
+              }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/trashList')
+          .set('Authorization', token)
+          .query({ page: 2, page_size: 20, book_id: 5 });
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.total, 21);
+        assert.strictEqual(res.body.data.totalPage, 2);
+        assert.deepStrictEqual(listParams.slice(0, 2), [ 1, 5 ]);
+        assert.deepStrictEqual(listParams.slice(3), [ 20, 20 ]);
+        assert.strictEqual(res.body.data.list[0].amount, 25.5);
+        assert.strictEqual(res.body.data.list[0].pay_type, 1);
+        assert.strictEqual(res.body.data.list[0].version, 2);
+        assert.strictEqual(res.body.data.list[0].expire_at, '2027-01-19 09:30:00');
+      });
+
+      it('should return 500 when query fails', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('COUNT(*)')) throw new Error('db down');
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/trashList')
+          .set('Authorization', token);
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 500);
+        assert.strictEqual(res.body.msg, '查询失败');
+      });
+    });
+
+    describe('restore()', () => {
+      it('should return 401 without token', async () => {
+        const res = await app.httpRequest().post('/api/bill/restore').send({ id: 1 });
+        assert(res.status === 401);
+      });
+
+      it('should return 400 when id missing or invalid', async () => {
+        const token = createToken(1);
+        const missing = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({});
+        assert.strictEqual(missing.body.code, 400);
+        assert.strictEqual(missing.body.msg, '参数错误');
+        const zero = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({ id: 0 });
+        assert.strictEqual(zero.body.code, 400);
+      });
+
+      it('should restore bill and return formatted output', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 12,
+                user_id: 1,
+                book_id: 0,
+                amount: '30.00',
+                pay_type: '1',
+                type_id: 1,
+                type_name: '餐饮',
+                date: new Date(2026, 11, 1, 12, 0, 0),
+                deleted_at: null,
+                version: '6',
+              }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({ id: 12 });
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.msg, '请求成功');
+        assert.strictEqual(res.body.data.id, 12);
+        assert.strictEqual(res.body.data.date, '2026-12-01 12:00:00');
+        assert.strictEqual(res.body.data.deleted_at, null);
+        assert.strictEqual(res.body.data.version, 6);
+      });
+
+      it('should return 200 idempotent when bill already active', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT')) {
+              return [{ id: 12, user_id: 1, amount: 30, pay_type: '1', type_id: 1, date: '2026-12-01 12:00:00', deleted_at: null, version: 6 }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({ id: 12 });
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.id, 12);
+      });
+
+      it('should return 404 when bill not found', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({ id: 999 });
+        assert.strictEqual(res.body.code, 404);
+        assert.strictEqual(res.body.msg, '记录不存在或无权恢复');
+      });
+
+      it('restore() should return 410 for expired trash bill', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT')) {
+              const expiredDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+              return [{ id: 12, user_id: 1, deleted_at: expiredDate, version: 3 }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({ id: 12 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 410);
+        assert.strictEqual(res.body.msg, '账单已超过30天保留期，无法恢复');
+      });
+
+      it('should return 500 when database throws', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) throw new Error('db down');
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({ id: 12 });
+        assert.strictEqual(res.body.code, 500);
+        assert.strictEqual(res.body.msg, '系统错误');
+      });
+    });
+
+    describe('purge()', () => {
+      it('should return 401 without token', async () => {
+        const res = await app.httpRequest().post('/api/bill/purge').send({ id: 1 });
+        assert(res.status === 401);
+      });
+
+      it('should return 400 when id missing', async () => {
+        const token = createToken(1);
+        const res = await app.httpRequest()
+          .post('/api/bill/purge')
+          .set('Authorization', token)
+          .send({});
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(res.body.msg, '参数错误');
+      });
+
+      it('should purge trash bill and return { id }', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.trim().startsWith('DELETE')) return { affectedRows: 1 };
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/purge')
+          .set('Authorization', token)
+          .send({ id: 42 });
+        assert.strictEqual(res.body.code, 200);
+        assert.deepStrictEqual(res.body.data, { id: 42 });
+      });
+
+      it('should return 400 for active bill', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.trim().startsWith('DELETE')) return { affectedRows: 0 };
+            return [{ id: 42, deleted_at: null }];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/purge')
+          .set('Authorization', token)
+          .send({ id: 42 });
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(res.body.msg, '仅回收站中的账单可彻底删除');
+      });
+
+      it('should return 404 when bill missing', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.trim().startsWith('DELETE')) return { affectedRows: 0 };
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/purge')
+          .set('Authorization', token)
+          .send({ id: 999 });
+        assert.strictEqual(res.body.code, 404);
+        assert.strictEqual(res.body.msg, '记录不存在或无权删除');
       });
     });
 
@@ -826,6 +1197,7 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(captured.length, 2);
         // issue #33: 导入固定落默认账本
         assert(captured.every(row => row.book_id === 0));
+        assert(captured.every(row => !('deleted_at' in row) && !('version' in row)));
 
         // Clean up
         fs.unlinkSync(tmpFile);
@@ -941,11 +1313,16 @@ describe('test/app/controller/bill.test.ts', () => {
     describe('update() 越权', () => {
       it('should return 404 and scope where by token user id when bill belongs to another user', async () => {
         const token = createToken(1);
-        let capturedWhere: any;
+        let capturedSql = '';
+        let capturedParams: any[] = [];
         mock(app, 'mysql', {
-          update: async (_table: string, _row: any, option: any) => {
-            capturedWhere = option.where;
-            return { affectedRows: 0 };
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 0 };
+            }
+            return [];
           },
         });
 
@@ -964,26 +1341,34 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 404);
         assert(res.body.msg === '记录不存在或无权修改');
-        assert.deepEqual(capturedWhere, { id: 999, user_id: 1 });
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL'));
+        assert.deepStrictEqual(capturedParams.slice(-2), [ 999, 1 ]);
       });
 
       it('should update bill scoped by token user id', async () => {
         const token = createToken(1);
-        let capturedWhere: any;
+        let capturedSql = '';
+        let capturedParams: any[] = [];
         mock(app, 'mysql', {
-          update: async (_table: string, _row: any, option: any) => {
-            capturedWhere = option.where;
-            return { affectedRows: 1 };
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 1,
+                user_id: 1,
+                amount: 10,
+                type_id: 1,
+                type_name: 'x',
+                date: '2026-01-01 00:00:00',
+                pay_type: 1,
+              }];
+            }
+            return [];
           },
-          get: async () => ({
-            id: 1,
-            user_id: 1,
-            amount: 10,
-            type_id: 1,
-            type_name: 'x',
-            date: '2026-01-01 00:00:00',
-            pay_type: 1,
-          }),
         });
 
         const res = await app.httpRequest()
@@ -1001,7 +1386,21 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.data.id === 1);
-        assert.deepEqual(capturedWhere, { id: 1, user_id: 1 });
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL'));
+        assert.deepStrictEqual(capturedParams.slice(-2), [ 1, 1 ]);
+      });
+
+      it('moveBook() 已删账单返回 404', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          query: async () => ({ affectedRows: 0 }),
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/moveBook')
+          .set('Authorization', token)
+          .send({ id: 1, book_id: 0 });
+        assert.strictEqual(res.body.code, 404);
+        assert.strictEqual(res.body.msg, '记录不存在或无权修改');
       });
     });
 
@@ -1119,28 +1518,30 @@ describe('test/app/controller/bill.test.ts', () => {
 
       it('moveBook() 成功返回含 book_id 的账单', async () => {
         const token = createToken(1);
-        let capturedRow: any;
-        let capturedOption: any;
+        let capturedParams: any[] = [];
         mock(app, 'mysql', {
-          query: async (sql: string) => {
+          query: async (sql: string, params: any[]) => {
             if (sql.includes('FROM books')) return [{ id: 7 }];
+            if (sql.includes('UPDATE bill')) {
+              capturedParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('SELECT * FROM bill')) {
+              return [{
+                id: 2,
+                user_id: 1,
+                book_id: 7,
+                amount: 10,
+                type_id: '1',
+                type_name: '餐饮',
+                pay_type: '1',
+                date: '2026-03-18 00:00:00',
+                deleted_at: null,
+                version: 1,
+              }];
+            }
             return undefined;
           },
-          update: async (_table: string, row: any, option: any) => {
-            capturedRow = row;
-            capturedOption = option;
-            return { affectedRows: 1 };
-          },
-          get: async () => ({
-            id: 2,
-            user_id: 1,
-            book_id: 7,
-            amount: 10,
-            type_id: '1',
-            type_name: '餐饮',
-            pay_type: '1',
-            date: '2026-03-18 00:00:00',
-          }),
         });
 
         const res = await app.httpRequest()
@@ -1152,14 +1553,16 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.code, 200);
         assert.strictEqual(res.body.data.id, 2);
         assert.strictEqual(res.body.data.book_id, 7);
-        assert.deepStrictEqual(capturedRow, { book_id: 7 });
-        assert.deepStrictEqual(capturedOption.where, { id: 2, user_id: 1 });
+        assert.deepStrictEqual(capturedParams, [ 7, 2, 1 ]);
       });
 
       it('moveBook() affectedRows 0 返回 404', async () => {
         const token = createToken(1);
         mock(app, 'mysql', {
-          update: async () => ({ affectedRows: 0 }),
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            return [];
+          },
         });
         const res = await app.httpRequest()
           .post('/api/bill/moveBook')
@@ -1168,6 +1571,171 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.status, 200);
         assert.strictEqual(res.body.code, 404);
         assert.strictEqual(res.body.msg, '记录不存在或无权修改');
+      });
+    });
+
+    describe('issue #30 墓碑冲突与过滤回归', () => {
+      it('add() should map deleted tombstone to code 409', async () => {
+        const token = createToken(1);
+        const tombstone = {
+          id: 77,
+          user_id: 1,
+          book_id: 2,
+          amount: 100,
+          type_id: 1,
+          type_name: '餐饮',
+          pay_type: 1,
+          date: '2026-03-18 12:00:00',
+          remark: '午餐',
+          client_local_id: 'local-tomb',
+          deleted_at: '2026-12-20 09:30:00',
+          version: 3,
+        };
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('FROM books')) return [{ id: 2 }];
+            if (sql.includes('client_local_id = ?')) {
+              // 活跃预查未命中（默认带 deleted_at IS NULL），includeDeleted 回查命中墓碑
+              return sql.includes('deleted_at IS NULL') ? [] : [ tombstone ];
+            }
+            return undefined;
+          },
+          insert: async () => {
+            const err: any = new Error('Duplicate entry');
+            err.code = 'ER_DUP_ENTRY';
+            throw err;
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({
+            amount: 100,
+            type_id: 1,
+            type_name: '餐饮',
+            pay_type: 1,
+            date: '2026-03-18',
+            remark: '午餐',
+            client_local_id: 'local-tomb',
+            book_id: 2,
+          });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 409);
+        assert.strictEqual(res.body.msg, '账单已删除，不能重新创建');
+        assert.strictEqual(res.body.data.id, 77);
+        assert.strictEqual(res.body.data.book_id, 2);
+        assert.strictEqual(res.body.data.deleted_at, '2026-12-20 09:30:00');
+        assert.strictEqual(res.body.data.version, 3);
+        assert(!('amount' in res.body.data));
+        assert(!('remark' in res.body.data));
+      });
+
+      it('add() 周期 remark 预查 findRecurring 默认带 deleted_at IS NULL，墓碑不阻断但 insert 冲突后回查墓碑返回 409', async () => {
+        const token = createToken(1);
+        const recurringSqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('recurring_cfg_id = ?')) {
+              recurringSqls.push(sql);
+              // 默认活跃查询查不到墓碑；includeDeleted 回查才返回墓碑
+              return sql.includes('deleted_at IS NULL') ? [] : [{ id: 88, book_id: 0, deleted_at: '2026-12-20 09:30:00', version: 1 }];
+            }
+            return undefined;
+          },
+          insert: async () => {
+            const err: any = new Error('Duplicate entry');
+            err.code = 'ER_DUP_ENTRY';
+            throw err;
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({
+            amount: 50,
+            type_id: 1,
+            type_name: '房租',
+            pay_type: 1,
+            date: '2026-12-01',
+            remark: '[周期]房租|cfg:cfg-deleted|due:2026-12-01',
+          });
+
+        assert.strictEqual(recurringSqls.length, 2);
+        assert(recurringSqls[0].includes('deleted_at IS NULL'));
+        assert(!recurringSqls[1].includes('deleted_at IS NULL'));
+        assert.strictEqual(res.body.code, 409);
+        assert.strictEqual(res.body.msg, '账单已删除，不能重新创建');
+      });
+
+      it('list/data/getEarliestItemDate/getMonthList/queyBillByMonthly 查询均带 deleted_at IS NULL 且响应结构不变', async () => {
+        const token = createToken(1);
+        const billSqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('FROM bill')) billSqls.push(sql);
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 0 }];
+            if (sql.includes('SUM(amount)')) return [{ 'SUM(amount)': 0 }];
+            if (sql.includes('GROUP BY b.type_id')) return [];
+            if (sql.includes('MIN(date)')) return [{ EarliestDate: '2026-01-01' }];
+            if (sql.includes('MONTH(date)')) return [{ year: 2026, month: 1 }];
+            assert(params !== undefined);
+            return [];
+          },
+        });
+
+        const listRes = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-01-31' });
+        assert.strictEqual(listRes.body.code, 200);
+
+        const dataRes = await app.httpRequest()
+          .get('/api/bill/data')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-01-31' });
+        assert.strictEqual(dataRes.body.code, 200);
+        assert('total_expense' in dataRes.body.data);
+        assert('total_income' in dataRes.body.data);
+        assert('total_data' in dataRes.body.data);
+
+        await app.httpRequest().get('/api/bill/getEarliestItemDate').set('Authorization', token);
+        await app.httpRequest().get('/api/bill/getMonthList').set('Authorization', token);
+        await app.httpRequest()
+          .get('/api/bill/queyBillByMonthly')
+          .set('Authorization', token)
+          .query({ startMonth: '2026-01', endMonth: '2026-12' });
+
+        assert(billSqls.length >= 10);
+        assert(billSqls.every(sql => sql.includes('deleted_at IS NULL')));
+      });
+
+      it('batchAdd insert 参数不包含 deleted_at/version', async () => {
+        const token = createToken(1);
+        const capturedRows: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('FROM type') || sql.includes('SELECT')) {
+              return [{ id: 1, name: '餐饮' }];
+            }
+            return undefined;
+          },
+          insert: async (_table: string, rows: any[]) => {
+            capturedRows.push(...rows);
+            return { affectedRows: rows.length };
+          },
+        });
+
+        await app.httpRequest()
+          .post('/api/bill/batchAdd')
+          .set('Authorization', token)
+          .send([{ amount: 10, type_id: 1, type_name: '餐饮', pay_type: 1, date: '2026-12-01' }]);
+
+        assert.strictEqual(capturedRows.length, 1);
+        assert(!('deleted_at' in capturedRows[0]));
+        assert(!('version' in capturedRows[0]));
       });
     });
   });

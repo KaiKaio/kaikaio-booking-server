@@ -69,7 +69,7 @@ export default class TypeService extends Service {
         const result = await tx.query(sql, [ params.name, params.type, params.icon, params.id, params.user_id ]);
         // 同步历史账单上的分类名快照
         await tx.query(
-          'UPDATE bill SET type_name = ? WHERE user_id = ? AND type_id = ?',
+          'UPDATE bill SET type_name = ?, version = version + 1 WHERE user_id = ? AND type_id = ?',
           [ params.name, params.user_id, params.id ]
         );
         await tx.commit();
