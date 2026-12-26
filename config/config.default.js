@@ -167,6 +167,11 @@ module.exports = appInfo => {
     retentionMs: positiveNumber(process.env.UPLOAD_RETENTION_DAYS, 7) * 24 * 60 * 60 * 1000,
   };
 
+  // 备份恢复接口提交完整 JSON 备份，放宽请求体上限（默认 1mb 对大备份不足）
+  config.bodyParser = {
+    jsonLimit: '10mb',
+  };
+
   config.security = {
     csrf: {
       enable: false,

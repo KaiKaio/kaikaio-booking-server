@@ -1738,5 +1738,502 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(!('version' in capturedRows[0]));
       });
     });
+
+    describe('issue #31 导入预览/冲突策略/导出', () => {
+      const tmpDir = path.join(__dirname, '../../../run');
+      const writeCsv = (name: string, content: string) => {
+        if (!fs.existsSync(tmpDir)) {
+          fs.mkdirSync(tmpDir, { recursive: true });
+        }
+        const file = path.join(tmpDir, name);
+        fs.writeFileSync(file, content);
+        return file;
+      };
+
+      describe('importPreview()', () => {
+        it('should return 401 when token is invalid', async () => {
+          const res = await app.httpRequest()
+            .post('/api/bill/import/preview')
+            .set('Authorization', 'invalid-token');
+          assert(res.status === 401);
+        });
+
+        it('should return 400 when no file uploaded', async () => {
+          const token = createToken(1);
+          const res = await app.httpRequest()
+            .post('/api/bill/import/preview')
+            .set('Authorization', token)
+            .send({});
+          assert(res.status === 200);
+          assert(res.body.code === 400);
+          assert(res.body.msg === '请上传文件');
+        });
+
+        it('should preview mapping, sample rows and row-level errors without writing DB', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv(
+            'test-preview.csv',
+            '账目名称,金额,类型,时间,备注,额外列\n餐饮,100,支出,2026-03-18,午餐,x\n工资,,收入,2026-03-01,月薪,y\n交通,50,转账,bad-date,打车,z'
+          );
+          let insertCalled = false;
+          mock(app, 'mysql', {
+            insert: async () => {
+              insertCalled = true;
+              return { affectedRows: 1 };
+            },
+          });
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import/preview')
+            .set('Authorization', token)
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.status, 200);
+          assert.strictEqual(res.body.code, 200);
+          const data = res.body.data;
+          assert.strictEqual(data.total, 3);
+          assert.strictEqual(data.valid, 1);
+          assert.strictEqual(data.invalid, 2);
+          assert.strictEqual(data.mapping.type_name, '账目名称');
+          assert.strictEqual(data.mapping.amount, '金额');
+          assert.strictEqual(data.mapping.pay_type, '类型');
+          assert.strictEqual(data.mapping.date, '时间');
+          assert.strictEqual(data.mapping.remark, '备注');
+          assert.deepStrictEqual(data.unmappedHeaders, [ '额外列' ]);
+          assert.strictEqual(data.sample.length, 1);
+          assert.strictEqual(data.sample[0].row, 2);
+          assert.strictEqual(data.sample[0].amount, 100);
+          assert.strictEqual(data.sample[0].date, '2026-03-18 12:00:00');
+          assert.strictEqual(data.errors.length, 2);
+          assert.strictEqual(data.errors[0].row, 3);
+          assert(data.errors[0].reasons.length >= 1);
+          assert.strictEqual(data.errors[1].row, 4);
+          assert(data.errors[1].reasons.includes('收支类型需为 支出/收入 或 1/2'));
+          assert(data.errors[1].reasons.includes('时间格式无法识别'));
+          assert.strictEqual(insertCalled, false);
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should preview with custom mapping field', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv(
+            'test-preview-mapping.csv',
+            '消费分类,价格,方向,日期,说明\n餐饮,66.6,支出,2026-04-01,午饭'
+          );
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import/preview')
+            .set('Authorization', token)
+            .field('mapping', JSON.stringify({ type_name: '消费分类', amount: '价格', pay_type: '方向', date: '日期', remark: '说明' }))
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 200);
+          assert.strictEqual(res.body.data.mapping.type_name, '消费分类');
+          assert.strictEqual(res.body.data.mapping.amount, '价格');
+          assert.strictEqual(res.body.data.valid, 1);
+          assert.strictEqual(res.body.data.sample[0].type_name, '餐饮');
+          assert.strictEqual(res.body.data.sample[0].amount, 66.6);
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should return 400 with headers and missingFields when required columns missing', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv('test-preview-missing.csv', 'foo,bar\n1,2');
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import/preview')
+            .set('Authorization', token)
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.status, 200);
+          assert.strictEqual(res.body.code, 400);
+          assert(res.body.msg.includes('缺少必要列'));
+          assert.deepStrictEqual(res.body.data.headers, [ 'foo', 'bar' ]);
+          assert(res.body.data.missingFields.includes('type_name'));
+          assert(res.body.data.missingFields.includes('amount'));
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should return 400 when CSV has no data rows', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv('test-preview-empty.csv', '账目名称,金额,类型,时间,备注\n');
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import/preview')
+            .set('Authorization', token)
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 400);
+          assert(res.body.msg.includes('没有数据行'));
+
+          fs.unlinkSync(tmpFile);
+        });
+      });
+
+      describe('import() 增强', () => {
+        it('should return row-level errors and mapping in import response', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv(
+            'test-import-errors.csv',
+            '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐\n工资,,收入,2026-03-01,月薪'
+          );
+          let captured: any[] = [];
+          mock(app, 'mysql', {
+            query: async (sql: string) => {
+              if (sql.includes('FROM type WHERE is_delete')) return [{ id: 1, name: '餐饮' }];
+              return [];
+            },
+            insert: async (_table: string, rows: any[]) => {
+              captured = rows;
+              return { affectedRows: rows.length };
+            },
+          });
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import')
+            .set('Authorization', token)
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 200);
+          assert.strictEqual(res.body.data.total, 2);
+          assert.strictEqual(res.body.data.imported, 1);
+          assert.strictEqual(res.body.data.invalid, 1);
+          assert.strictEqual(res.body.data.errors.length, 1);
+          assert.strictEqual(res.body.data.errors[0].row, 3);
+          assert(res.body.data.errors[0].reasons.includes('金额需为大于 0 的数字'));
+          assert.strictEqual(res.body.data.mapping.type_name, '账目名称');
+          assert.strictEqual(captured.length, 1);
+          assert.strictEqual(captured[0].type_id, 1);
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should skip existing conflicts when conflict=skip', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv(
+            'test-import-skip.csv',
+            '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐\n交通,50,支出,2026-03-19,打车'
+          );
+          let captured: any[] = [];
+          let conflictSql = '';
+          mock(app, 'mysql', {
+            query: async (sql: string, params: any[]) => {
+              if (sql.includes('FROM type WHERE is_delete')) return [{ id: 1, name: '餐饮' }, { id: 2, name: '交通' }];
+              if (sql.includes('LEFT JOIN type') && sql.includes('b.date BETWEEN')) {
+                conflictSql = sql;
+                assert.deepStrictEqual(params.slice(0, 2), [ 1, 0 ]);
+                return [{ id: 88, book_id: 0, pay_type: '1', amount: '100.00', date: '2026-03-18 12:00:00', type_name: '餐饮' }];
+              }
+              return [];
+            },
+            insert: async (_table: string, rows: any[]) => {
+              captured = rows;
+              return { affectedRows: rows.length };
+            },
+          });
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import')
+            .set('Authorization', token)
+            .field('conflict', 'skip')
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 200);
+          assert.strictEqual(res.body.data.strategy, 'skip');
+          assert.strictEqual(res.body.data.imported, 1);
+          assert.strictEqual(res.body.data.skipped, 1);
+          assert.strictEqual(res.body.data.updated, 0);
+          assert.strictEqual(res.body.data.conflicts.length, 1);
+          assert.strictEqual(res.body.data.conflicts[0].action, 'skip');
+          assert.strictEqual(res.body.data.conflicts[0].existingId, 88);
+          assert(captured.length === 1 && captured[0].type_name === '交通');
+          assert(conflictSql.includes('b.deleted_at IS NULL'));
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should overwrite existing conflicts when conflict=overwrite', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv(
+            'test-import-overwrite.csv',
+            '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,新备注'
+          );
+          const updateSqls: string[] = [];
+          const updateParams: any[][] = [];
+          let insertCalled = false;
+          mock(app, 'mysql', {
+            query: async (sql: string, params: any[]) => {
+              if (sql.includes('FROM type WHERE is_delete')) return [{ id: 1, name: '餐饮' }];
+              if (sql.includes('LEFT JOIN type') && sql.includes('b.date BETWEEN')) {
+                return [{ id: 77, book_id: 0, pay_type: 1, amount: 100, date: '2026-03-18 12:00:00', type_name: '餐饮' }];
+              }
+              if (sql.includes('UPDATE bill SET type_id')) {
+                updateSqls.push(sql);
+                updateParams.push(params);
+                return { affectedRows: 1 };
+              }
+              return [];
+            },
+            insert: async () => {
+              insertCalled = true;
+              return { affectedRows: 1 };
+            },
+          });
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import')
+            .set('Authorization', token)
+            .field('conflict', 'overwrite')
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 200);
+          assert.strictEqual(res.body.data.imported, 0);
+          assert.strictEqual(res.body.data.updated, 1);
+          assert.strictEqual(res.body.data.skipped, 0);
+          assert.strictEqual(updateSqls.length, 1);
+          assert(updateSqls[0].includes('version = version + 1'));
+          assert(updateSqls[0].includes('deleted_at IS NULL'));
+          assert.strictEqual(updateParams[0][3], '新备注');
+          assert.strictEqual(updateParams[0][4], 77);
+          assert.strictEqual(updateParams[0][5], 1);
+          assert.strictEqual(insertCalled, false);
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should skip duplicate rows within the same file when conflict=skip', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv(
+            'test-import-dup-file.csv',
+            '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐\n餐饮,100,支出,2026-03-18,午餐'
+          );
+          let captured: any[] = [];
+          mock(app, 'mysql', {
+            query: async (sql: string) => {
+              if (sql.includes('FROM type WHERE is_delete')) return [{ id: 1, name: '餐饮' }];
+              if (sql.includes('b.date BETWEEN')) return [];
+              return [];
+            },
+            insert: async (_table: string, rows: any[]) => {
+              captured = rows;
+              return { affectedRows: rows.length };
+            },
+          });
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import')
+            .set('Authorization', token)
+            .field('conflict', 'skip')
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 200);
+          assert.strictEqual(res.body.data.imported, 1);
+          assert.strictEqual(res.body.data.skipped, 1);
+          assert.strictEqual(res.body.data.conflicts[0].reason, 'duplicate_in_file');
+          assert.strictEqual(captured.length, 1);
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should return 400 for unsupported conflict strategy', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv('test-import-bad-strategy.csv', '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐');
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import')
+            .set('Authorization', token)
+            .field('conflict', 'replace-all')
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 400);
+          assert(res.body.msg.includes('不支持的冲突策略'));
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should reject unknown book_id and not insert', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv('test-import-book.csv', '账目名称,金额,类型,时间,备注\n餐饮,100,支出,2026-03-18,午餐');
+          let insertCalled = false;
+          mock(app, 'mysql', {
+            query: async (sql: string) => {
+              if (sql.includes('FROM books')) return [];
+              return [];
+            },
+            insert: async () => {
+              insertCalled = true;
+              return { affectedRows: 1 };
+            },
+          });
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import')
+            .set('Authorization', token)
+            .field('book_id', '9')
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 400);
+          assert.strictEqual(res.body.msg, '账本不存在');
+          assert.strictEqual(insertCalled, false);
+
+          fs.unlinkSync(tmpFile);
+        });
+
+        it('should import with custom mapping and target book_id', async () => {
+          const token = createToken(1);
+          const tmpFile = writeCsv('test-import-custom-map.csv', '消费分类,价格,方向,日期,说明\n餐饮,88,支出,2026-05-01,晚饭');
+          let captured: any[] = [];
+          mock(app, 'mysql', {
+            query: async (sql: string) => {
+              if (sql.includes('FROM books')) return [{ id: 5, name: '旅行' }];
+              if (sql.includes('FROM type WHERE is_delete')) return [{ id: 3, name: '餐饮' }];
+              return [];
+            },
+            insert: async (_table: string, rows: any[]) => {
+              captured = rows;
+              return { affectedRows: rows.length };
+            },
+          });
+
+          const res = await app.httpRequest()
+            .post('/api/bill/import')
+            .set('Authorization', token)
+            .field('mapping', JSON.stringify({ type_name: '消费分类', amount: '价格', pay_type: '方向', date: '日期', remark: '说明' }))
+            .field('book_id', '5')
+            .attach('file', tmpFile);
+
+          assert.strictEqual(res.body.code, 200);
+          assert.strictEqual(res.body.data.imported, 1);
+          assert.strictEqual(res.body.data.book_id, 5);
+          assert.strictEqual(captured[0].book_id, 5);
+          assert.strictEqual(captured[0].type_id, 3);
+          assert.strictEqual(captured[0].type_name, '餐饮');
+          assert.strictEqual(captured[0].remark, '晚饭');
+
+          fs.unlinkSync(tmpFile);
+        });
+      });
+
+      describe('export()', () => {
+        it('should return 401 when token is invalid', async () => {
+          const res = await app.httpRequest().get('/api/bill/export');
+          assert(res.status === 401);
+        });
+
+        it('should export CSV with time range filters and attachment headers', async () => {
+          const token = createToken(1);
+          let capturedSql = '';
+          let capturedParams: any[] = [];
+          mock(app, 'mysql', {
+            query: async (sql: string, params: any[]) => {
+              capturedSql = sql;
+              capturedParams = params;
+              return [
+                { id: 1, book_id: 0, pay_type: '1', amount: '12.50', date: '2026-03-18 12:00:00', type_id: 1, type_name: '餐饮', remark: '午餐' },
+                { id: 2, book_id: 0, pay_type: 2, amount: 5000, date: '2026-03-01 12:00:00', type_id: 2, type_name: '工资', remark: '' },
+              ];
+            },
+          });
+
+          const res = await app.httpRequest()
+            .get('/api/bill/export')
+            .set('Authorization', token)
+            .query({ start: '2026-03-01', end: '2026-03-31', book_id: 0, format: 'csv' });
+
+          assert.strictEqual(res.status, 200);
+          assert(res.headers['content-type'].includes('text/csv'));
+          assert(res.headers['content-disposition'].includes('bills-2026-03-01-2026-03-31.csv'));
+          assert.strictEqual(res.headers['x-export-count'], '2');
+          assert(capturedSql.includes('b.deleted_at IS NULL'));
+          assert(capturedSql.includes('b.date >= ?'));
+          assert(capturedSql.includes('b.date <= ?'));
+          assert.deepStrictEqual(capturedParams.slice(0, 4), [ 1, 0, '2026-03-01 00:00:00', '2026-03-31 23:59:59' ]);
+          const text = res.text || res.body.toString('utf8');
+          assert(text.startsWith('\uFEFF账目名称,金额,类型,时间,备注'));
+          assert(text.includes('餐饮,12.50,支出,2026-03-18 12:00:00,午餐'));
+          assert(text.includes('工资,5000.00,收入,2026-03-01 12:00:00,'));
+        });
+
+        it('should export full history when start/end omitted and support xlsx', async () => {
+          const token = createToken(1);
+          let capturedSql = '';
+          let capturedParams: any[] = [];
+          mock(app, 'mysql', {
+            query: async (sql: string, params: any[]) => {
+              capturedSql = sql;
+              capturedParams = params;
+              return [
+                { id: 1, book_id: 0, pay_type: 1, amount: 20, date: '2026-03-18 12:00:00', type_id: 1, type_name: '餐饮', remark: '午餐' },
+              ];
+            },
+          });
+
+          const res = await app.httpRequest()
+            .get('/api/bill/export')
+            .set('Authorization', token)
+            .query({ format: 'xlsx' })
+            .buffer(true)
+            .parse((response: any, callback: any) => {
+              const chunks: Buffer[] = [];
+              response.on('data', (chunk: Buffer) => chunks.push(chunk));
+              response.on('end', () => callback(null, Buffer.concat(chunks)));
+            });
+
+          assert.strictEqual(res.status, 200);
+          assert(res.headers['content-type'].includes('spreadsheetml.sheet'));
+          assert(res.headers['content-disposition'].includes('bills-all-all.xlsx'));
+          assert(!capturedSql.includes('b.date >='));
+          assert.deepStrictEqual(capturedParams.slice(0, 2), [ 1, 0 ]);
+          const buf = res.body as Buffer;
+          assert(Buffer.isBuffer(buf));
+          assert.strictEqual(buf.readUInt32LE(0), 0x04034b50);
+          assert(buf.toString('utf8').includes('餐饮'));
+        });
+
+        it('should return 400 for invalid export params', async () => {
+          const token = createToken(1);
+          const badFormat = await app.httpRequest()
+            .get('/api/bill/export')
+            .set('Authorization', token)
+            .query({ format: 'pdf' });
+          assert.strictEqual(badFormat.body.code, 400);
+
+          const onlyStart = await app.httpRequest()
+            .get('/api/bill/export')
+            .set('Authorization', token)
+            .query({ start: '2026-03-01' });
+          assert.strictEqual(onlyStart.body.code, 400);
+
+          const reversed = await app.httpRequest()
+            .get('/api/bill/export')
+            .set('Authorization', token)
+            .query({ start: '2026-03-31', end: '2026-03-01' });
+          assert.strictEqual(reversed.body.code, 400);
+          assert(reversed.body.msg.includes('开始日期不能晚于结束日期'));
+
+          const badDate = await app.httpRequest()
+            .get('/api/bill/export')
+            .set('Authorization', token)
+            .query({ start: 'bad', end: '2026-03-01' });
+          assert.strictEqual(badDate.body.code, 400);
+        });
+
+        it('should return 500 when database query fails', async () => {
+          const token = createToken(1);
+          mock(app, 'mysql', {
+            query: async () => {
+              throw new Error('db down');
+            },
+          });
+          const res = await app.httpRequest()
+            .get('/api/bill/export')
+            .set('Authorization', token);
+          assert.strictEqual(res.body.code, 500);
+        });
+      });
+    });
   });
 });

@@ -3,6 +3,7 @@
 /* eslint-disable */
 
 import 'egg';
+import ExportBackup from '../../../src/controller/backup';
 import ExportBill from '../../../src/controller/bill';
 import ExportBooks from '../../../src/controller/books';
 import ExportBudget from '../../../src/controller/budget';
@@ -16,6 +17,7 @@ import ExportUser from '../../../src/controller/user';
 
 declare module 'egg' {
   interface IController {
+    backup: ExportBackup;
     bill: ExportBill;
     books: ExportBooks;
     budget: ExportBudget;

@@ -2,8 +2,26 @@ import { Controller } from 'egg';
 import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
 import csvtojson from 'csvtojson';
+import * as fs from 'node:fs';
 import { ApiResponse, Bill } from '../types';
 import { formatBillDateTime, isValidTimeZone, parseBillCalendarDate, toBillDateTime } from '../utils/billDate';
+import {
+  billsToCsv,
+  billsToXlsx,
+  conflictKey,
+  IMPORT_STRATEGIES,
+  ImportStrategy,
+  MAX_ERROR_DETAILS,
+  MAX_EXPORT_ROWS,
+  MAX_IMPORT_ROWS,
+  NormalizedImportBill,
+  parseImportRecords,
+  parseMappingInput,
+  ParsedImportRow,
+  resolveMapping,
+  TransferField,
+} from '../utils/billTransfer';
+import { ConflictBillRow, OverwriteBillItem } from '../service/bill';
 
 dayjs.extend(customParseFormat);
 
@@ -35,6 +53,22 @@ const parseBookId = (v: unknown): number => {
   const n = Number(v);
   return Number.isInteger(n) && n >= 0 ? n : 0;
 };
+
+interface PreparedImport {
+  headers: string[];
+  mapping: Partial<Record<TransferField, string>>;
+  rows: ParsedImportRow[];
+  validCount: number;
+  invalidCount: number;
+}
+
+interface PreparedImportError {
+  error: {
+    code: number;
+    msg: string;
+    data?: any;
+  };
+}
 
 export default class BillController extends Controller {
   /**
@@ -1502,11 +1536,72 @@ export default class BillController extends Controller {
     }
   }
 
+  private parseImportStrategy(raw: unknown): ImportStrategy | null {
+    if (raw === undefined || raw === null || raw === '') return 'allow';
+    const str = String(raw);
+    return (IMPORT_STRATEGIES as string[]).includes(str) ? str as ImportStrategy : null;
+  }
+
+  private async readCsvRecords(filepath: string): Promise<{ records: Record<string, any>[]; headers: string[] }> {
+    const content = fs.readFileSync(filepath, 'utf8').replace(/^\uFEFF/, '');
+    const records = await csvtojson().fromString(content);
+    const headers = records.length > 0 ? Object.keys(records[0]) : [];
+    return { records: records as Record<string, any>[], headers };
+  }
+
+  private async prepareImport(filepath: string, mappingInput: unknown): Promise<PreparedImport | PreparedImportError> {
+    const { mapping: customMapping, error: mappingError } = parseMappingInput(mappingInput);
+    if (mappingError) {
+      return { error: { code: 400, msg: mappingError } };
+    }
+
+    const { records, headers } = await this.readCsvRecords(filepath);
+    if (records.length === 0) {
+      return { error: { code: 400, msg: 'CSV 文件为空或没有数据行', data: { headers } } };
+    }
+    if (records.length > MAX_IMPORT_ROWS) {
+      return { error: { code: 400, msg: `导入行数超过上限（${MAX_IMPORT_ROWS} 行）` } };
+    }
+
+    const { mapping, missingFields } = resolveMapping(headers, customMapping);
+    if (missingFields.length > 0) {
+      return {
+        error: {
+          code: 400,
+          msg: `CSV 缺少必要列：${missingFields.join('、')}`,
+          data: { headers, mapping, missingFields },
+        },
+      };
+    }
+
+    const parsed = parseImportRecords(records, mapping);
+    return { headers, mapping, ...parsed };
+  }
+
+  private toBillRecord(
+    bill: NormalizedImportBill,
+    user_id: number,
+    bookId: number,
+    typeIdByName: Record<string, number>
+  ): Bill {
+    return {
+      amount: bill.amount,
+      type_id: typeIdByName[bill.type_name] || 999,
+      type_name: bill.type_name,
+      date: bill.date,
+      pay_type: bill.pay_type,
+      remark: bill.remark,
+      user_id,
+      book_id: bookId,
+    };
+  }
+
   /**
    * @swagger
-   * /api/bill/import:
+   * /api/bill/import/preview:
    *   post:
-   *     summary: 导入账单(CSV)
+   *     summary: 导入字段映射预览(CSV)
+   *     description: '仅解析与校验，不写库。返回表头、字段映射、前 5 行样例与错误行明细；可通过 mapping 字段覆盖自动映射（JSON 字符串，如 {"type_name":"分类","amount":"金额"}）'
    *     tags: [Bill]
    *     security:
    *       - BearerAuth: []
@@ -1521,15 +1616,135 @@ export default class BillController extends Controller {
    *                 type: string
    *                 format: binary
    *                 description: CSV文件
+   *               mapping:
+   *                 type: string
+   *                 description: 自定义字段映射 JSON 字符串（可选）
    *     responses:
    *       200:
-   *         description: 导入成功，data 结构为 { total: number, imported: number, invalid: number }
+   *         description: '预览结果 data = { headers, mapping, unmappedHeaders, total, valid, invalid, sample, errors }'
    *         content:
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
    *       400:
-   *         description: 请上传文件 / 没有有效数据行
+   *         description: 请上传文件 / 缺少必要列 / 文件为空
+   *       500:
+   *         description: 系统错误
+   */
+  async importPreview(): Promise<void> {
+    const { ctx } = this;
+    const files = ctx.request.files;
+    if (!files || files.length === 0 || !files[0].filepath) {
+      ctx.body = {
+        code: 400,
+        msg: '请上传文件',
+        data: null,
+      } as ApiResponse;
+      return;
+    }
+    const file = files[0];
+
+    try {
+      const user_id = ctx.state.user.userid;
+      if (user_id === undefined) {
+        ctx.body = {
+          code: 401,
+          msg: 'token无效',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const body = (ctx.request.body || {}) as Record<string, any>;
+      const query = ctx.query as Record<string, any>;
+      const prepared = await this.prepareImport(file.filepath, body.mapping !== undefined ? body.mapping : query.mapping);
+      if ('error' in prepared) {
+        ctx.body = {
+          code: prepared.error.code,
+          msg: prepared.error.msg,
+          data: prepared.error.data ?? null,
+        } as ApiResponse;
+        return;
+      }
+
+      const { headers, mapping, rows, validCount, invalidCount } = prepared;
+      const mappedColumns = new Set(Object.values(mapping));
+      const unmappedHeaders = headers.filter(header => !mappedColumns.has(header));
+      const errors = rows
+        .filter(row => row.reasons && row.reasons.length > 0)
+        .slice(0, MAX_ERROR_DETAILS)
+        .map(row => ({ row: row.row, reasons: row.reasons, raw: row.raw }));
+      const sample = rows
+        .filter(row => Boolean(row.bill))
+        .slice(0, 5)
+        .map(row => ({ row: row.row, ...row.bill }));
+
+      ctx.body = {
+        code: 200,
+        msg: '请求成功',
+        data: {
+          headers,
+          mapping,
+          unmappedHeaders,
+          total: rows.length,
+          valid: validCount,
+          invalid: invalidCount,
+          sample,
+          errors,
+          errorCount: invalidCount,
+        },
+      } as ApiResponse;
+    } catch (error) {
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
+    } finally {
+      await ctx.cleanupRequestFiles();
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/bill/import:
+   *   post:
+   *     summary: 导入账单(CSV)
+   *     description: 支持自定义字段映射（mapping）、导入冲突策略（conflict=allow/skip/overwrite，默认 allow）、错误行明细（errors）与指定账本（book_id，默认 0）
+   *     tags: [Bill]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         multipart/form-data:
+   *           schema:
+   *             type: object
+   *             properties:
+   *               file:
+   *                 type: string
+   *                 format: binary
+   *                 description: CSV文件
+   *               mapping:
+   *                 type: string
+   *                 description: 自定义字段映射 JSON 字符串（可选）
+   *               conflict:
+   *                 type: string
+   *                 enum: [allow, skip, overwrite]
+   *                 description: 冲突策略：allow=允许重复（默认），skip=跳过已存在/文件内重复，overwrite=覆盖已存在账单或文件内后者覆盖前者
+   *               book_id:
+   *                 type: integer
+   *                 default: 0
+   *                 description: 目标账本ID，0=默认账本
+   *     responses:
+   *       200:
+   *         description: '导入成功，data 结构为 { total, imported, invalid, skipped, updated, strategy, book_id, mapping, errors, conflicts }'
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 请上传文件 / 缺少必要列 / 没有有效数据行 / 账本不存在 / 冲突策略非法
    *       500:
    *         description: 系统错误
    */
@@ -1566,50 +1781,170 @@ export default class BillController extends Controller {
         return;
       }
 
-      const typeList = await ctx.service.type.list(String(user_id));
-
-      const dataMapIsTimiApp: Record<string, number> = {};
-      if (typeList) {
-        typeList.forEach((item: any) => {
-          dataMapIsTimiApp[item.name] = item.id;
-        });
-      }
-
-      const res = await csvtojson().fromFile(file.filepath);
-
-      let invalid = 0;
-      const valid: Bill[] = [];
-      res.forEach((item: any) => {
-        const amount = Number(item['金额']);
-        const time = item['时间'];
-        if (!Number.isFinite(amount) || amount <= 0 || !time || !dayjs(time).isValid()) {
-          invalid++;
-          return;
-        }
-        valid.push({
-          amount,
-          type_id: dataMapIsTimiApp[item['账目名称']] || 999,
-          type_name: item['账目名称'],
-          date: dayjs(time).format('YYYY-MM-DD HH:mm:ss'),
-          pay_type: item['类型'] === '支出' ? 1 : 2,
-          remark: item['备注'],
-          user_id,
-          // 导入固定落默认账本
-          book_id: 0,
-        });
-      });
-
-      if (valid.length === 0) {
+      const body = (ctx.request.body || {}) as Record<string, any>;
+      const query = ctx.query as Record<string, any>;
+      const bookId = parseBookId(body.book_id !== undefined ? body.book_id : query.book_id);
+      if (bookId !== 0 && !(await ctx.service.books.assertOwned(user_id, bookId))) {
         ctx.body = {
           code: 400,
-          msg: '导入失败：没有有效数据行',
+          msg: '账本不存在',
           data: null,
         } as ApiResponse;
         return;
       }
 
-      const result = await ctx.service.bill.batchAdd(valid);
-      if (!result || result instanceof Error || result.affectedRows === 0) {
+      const strategy = this.parseImportStrategy(
+        body.conflict !== undefined ? body.conflict : (body.strategy !== undefined ? body.strategy : query.conflict)
+      );
+      if (!strategy) {
+        ctx.body = {
+          code: 400,
+          msg: '参数错误：不支持的冲突策略',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const prepared = await this.prepareImport(file.filepath, body.mapping !== undefined ? body.mapping : query.mapping);
+      if ('error' in prepared) {
+        ctx.body = {
+          code: prepared.error.code,
+          msg: prepared.error.msg,
+          data: prepared.error.data ?? null,
+        } as ApiResponse;
+        return;
+      }
+
+      const { mapping, rows, validCount, invalidCount } = prepared;
+      const errorDetails = rows
+        .filter(row => row.reasons && row.reasons.length > 0)
+        .slice(0, MAX_ERROR_DETAILS)
+        .map(row => ({ row: row.row, reasons: row.reasons, raw: row.raw }));
+
+      if (validCount === 0) {
+        ctx.body = {
+          code: 400,
+          msg: '导入失败：没有有效数据行',
+          data: {
+            total: rows.length,
+            invalid: invalidCount,
+            errors: errorDetails,
+          },
+        } as ApiResponse;
+        return;
+      }
+
+      const typeList = await ctx.service.type.list(String(user_id));
+      const typeIdByName: Record<string, number> = {};
+      if (typeList) {
+        typeList.forEach((item: any) => {
+          typeIdByName[item.name] = item.id;
+        });
+      }
+
+      const validItems = rows
+        .filter(row => Boolean(row.bill))
+        .map(row => ({ row: row.row, bill: row.bill as NormalizedImportBill }));
+
+      let skipped = 0;
+      let updated = 0;
+      const conflicts: any[] = [];
+      const toInsert: Bill[] = [];
+      const toOverwrite: OverwriteBillItem[] = [];
+      const pendingByKey = new Map<string, number>();
+
+      if (strategy === 'allow') {
+        for (const item of validItems) {
+          toInsert.push(this.toBillRecord(item.bill, user_id, bookId, typeIdByName));
+        }
+      } else {
+        const sortedDates = validItems.map(item => item.bill.date.slice(0, 10)).sort();
+        const existingRows = await ctx.service.bill.findActiveBillsInRange({
+          user_id,
+          book_id: bookId,
+          startDate: sortedDates[0],
+          endDate: sortedDates[sortedDates.length - 1],
+        });
+        if (!existingRows) {
+          ctx.body = {
+            code: 500,
+            msg: '系统错误',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+        const existingByKey = new Map<string, ConflictBillRow>();
+        existingRows.forEach(row => {
+          const key = conflictKey({ ...row, book_id: bookId });
+          if (!existingByKey.has(key)) existingByKey.set(key, row);
+        });
+
+        for (const item of validItems) {
+          const bill = this.toBillRecord(item.bill, user_id, bookId, typeIdByName);
+          const key = conflictKey({ ...item.bill, book_id: bookId });
+          const existing = existingByKey.get(key);
+          if (existing) {
+            if (strategy === 'skip') {
+              skipped++;
+              conflicts.push({ row: item.row, action: 'skip', existingId: existing.id });
+            } else {
+              toOverwrite.push({
+                id: existing.id,
+                type_id: bill.type_id,
+                type_name: bill.type_name || '',
+                date: bill.date,
+                remark: bill.remark || '',
+              });
+              updated++;
+              conflicts.push({ row: item.row, action: 'overwrite', existingId: existing.id });
+            }
+            continue;
+          }
+
+          const pendingIndex = pendingByKey.get(key);
+          if (pendingIndex !== undefined) {
+            if (strategy === 'skip') {
+              skipped++;
+              conflicts.push({ row: item.row, action: 'skip', reason: 'duplicate_in_file' });
+            } else {
+              toInsert[pendingIndex] = bill;
+              conflicts.push({ row: item.row, action: 'overwrite', reason: 'duplicate_in_file' });
+            }
+            continue;
+          }
+          pendingByKey.set(key, toInsert.length);
+          toInsert.push(bill);
+        }
+      }
+
+      if (toOverwrite.length > 0) {
+        const overwriteResult = await ctx.service.bill.overwriteBills(user_id, toOverwrite);
+        if (overwriteResult instanceof Error) {
+          ctx.body = {
+            code: 500,
+            msg: '系统错误',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+      }
+
+      let imported = 0;
+      const chunkSize = 500;
+      for (let i = 0; i < toInsert.length; i += chunkSize) {
+        const chunk = toInsert.slice(i, i + chunkSize);
+        const result = await ctx.service.bill.batchAdd(chunk);
+        if (!result || result instanceof Error) {
+          ctx.body = {
+            code: 500,
+            msg: '系统错误',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+        imported += Number(result.affectedRows) || 0;
+      }
+      if (toInsert.length > 0 && imported === 0) {
         ctx.body = {
           code: 500,
           msg: '系统错误',
@@ -1622,9 +1957,16 @@ export default class BillController extends Controller {
         code: 200,
         msg: '导入成功',
         data: {
-          total: res.length,
-          imported: result.affectedRows,
-          invalid,
+          total: rows.length,
+          imported,
+          invalid: invalidCount,
+          skipped,
+          updated,
+          strategy,
+          book_id: bookId,
+          mapping,
+          errors: errorDetails,
+          conflicts: conflicts.slice(0, MAX_ERROR_DETAILS),
         },
       } as ApiResponse;
     } catch (error) {
@@ -1634,7 +1976,159 @@ export default class BillController extends Controller {
         data: null,
       } as ApiResponse;
     } finally {
-      ctx.cleanupRequestFiles();
+      await ctx.cleanupRequestFiles();
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/bill/export:
+   *   get:
+   *     summary: 导出账单(CSV/Excel)
+   *     description: start 与 end 同时提供按时间范围导出，都不传为全量导出；返回文件流，列与导入格式一致（账目名称,金额,类型,时间,备注）
+   *     tags: [Bill]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: start
+   *         schema:
+   *           type: string
+   *         description: 开始日期 YYYY-MM-DD（可选，需与 end 同时提供）
+   *       - in: query
+   *         name: end
+   *         schema:
+   *           type: string
+   *         description: 结束日期 YYYY-MM-DD（可选，需与 start 同时提供）
+   *       - in: query
+   *         name: format
+   *         schema:
+   *           type: string
+   *           enum: [csv, xlsx]
+   *           default: csv
+   *         description: 导出格式
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
+   *       - in: query
+   *         name: type_id
+   *         schema:
+   *           type: integer
+   *         description: 分类ID（可选）
+   *     responses:
+   *       200:
+   *         description: 文件流（text/csv 或 application/vnd.openxmlformats-officedocument.spreadsheetml.sheet）
+   *       400:
+   *         description: 参数错误 / 导出数据量超过上限
+   *       500:
+   *         description: 系统错误
+   */
+  async export(): Promise<void> {
+    const { ctx } = this;
+    try {
+      const user_id = ctx.state.user.userid;
+      if (user_id === undefined) {
+        ctx.body = {
+          code: 401,
+          msg: 'token无效',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const query = ctx.query as Record<string, any>;
+      const start = query.start ? String(query.start) : '';
+      const end = query.end ? String(query.end) : '';
+      if ((start && !end) || (!start && end)) {
+        ctx.body = {
+          code: 400,
+          msg: '参数错误：start 与 end 需同时提供',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      let normalizedStart = '';
+      let normalizedEnd = '';
+      if (start && end) {
+        const startDate = parseBillCalendarDate(start);
+        const endDate = parseBillCalendarDate(end);
+        if (!startDate || !endDate) {
+          ctx.body = {
+            code: 400,
+            msg: '日期格式错误',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+        if (startDate > endDate) {
+          ctx.body = {
+            code: 400,
+            msg: '参数错误：开始日期不能晚于结束日期',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+        normalizedStart = startDate;
+        normalizedEnd = endDate;
+      }
+
+      const format = String(query.format || 'csv').toLowerCase();
+      if (![ 'csv', 'xlsx' ].includes(format)) {
+        ctx.body = {
+          code: 400,
+          msg: '参数错误：仅支持 csv 或 xlsx 格式',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const bookId = parseBookId(query.book_id);
+      const typeId = parseInt(String(query.type_id || '0'), 10) || 0;
+      const rows = await ctx.service.bill.exportList({
+        user_id,
+        book_id: bookId,
+        start: normalizedStart,
+        end: normalizedEnd,
+        type_id: typeId,
+        limit: MAX_EXPORT_ROWS + 1,
+      });
+      if (!rows) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+      if (rows.length > MAX_EXPORT_ROWS) {
+        ctx.body = {
+          code: 400,
+          msg: `导出数据量超过上限（${MAX_EXPORT_ROWS} 条），请缩小时间范围`,
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const filename = `bills-${normalizedStart || 'all'}-${normalizedEnd || 'all'}.${format}`;
+      ctx.set('Content-Disposition', `attachment; filename="${filename}"`);
+      ctx.set('X-Export-Count', String(rows.length));
+      if (format === 'xlsx') {
+        ctx.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        ctx.body = billsToXlsx(rows);
+      } else {
+        ctx.set('Content-Type', 'text/csv; charset=utf-8');
+        ctx.body = Buffer.from(billsToCsv(rows), 'utf8');
+      }
+    } catch (error) {
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
     }
   }
 

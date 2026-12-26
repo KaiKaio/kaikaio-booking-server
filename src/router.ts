@@ -40,6 +40,8 @@ export default (app: Application): void => {
   router.post('/api/bill/delete', _jwt, controller.bill.delete); // 获取详情
   router.get('/api/bill/data', _jwt, controller.bill.data); // 获取数据
   router.post('/api/bill/import', _jwt, controller.bill.import); // 导入账单
+  router.post('/api/bill/import/preview', _jwt, controller.bill.importPreview); // 导入字段映射预览
+  router.get('/api/bill/export', _jwt, controller.bill.export); // 导出账单(CSV/Excel)
   router.get('/api/bill/getEarliestItemDate', _jwt, controller.bill.getEarliestItemDate); // 查询类型最早日期
   router.get('/api/bill/getMonthList', _jwt, controller.bill.getMonthList); // 查询月份列表
   router.get('/api/bill/queyBillByMonthly', _jwt, controller.bill.queyBillByMonthly);
@@ -71,6 +73,10 @@ export default (app: Application): void => {
   // 配置同步
   router.post('/api/sync/pull', _jwt, controller.sync.pull); // 增量拉取配置
   router.post('/api/sync/push', _jwt, controller.sync.push); // 批量推送配置
+
+  // 备份恢复
+  router.get('/api/backup/export', _jwt, controller.backup.export); // 导出数据备份
+  router.post('/api/backup/restore', _jwt, controller.backup.restore); // 从备份恢复
 
   // Note 路由
   router.get('/api/note/list', _jwt, controller.note.list); // 获取笔记列表

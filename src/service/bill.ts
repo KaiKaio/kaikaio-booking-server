@@ -47,6 +47,33 @@ export interface TypeBreakdownItem {
   amount: number;
 }
 
+export interface ConflictBillRow {
+  id: number;
+  book_id: number;
+  date: string;
+  amount: number;
+  pay_type: number;
+  type_name: string;
+  remark?: string;
+}
+
+export interface OverwriteBillItem {
+  id: number;
+  type_id: number;
+  type_name: string;
+  date: string;
+  remark: string;
+}
+
+export interface ExportListParams {
+  user_id: number;
+  book_id?: number;
+  start?: string;
+  end?: string;
+  type_id?: number;
+  limit?: number;
+}
+
 export interface TrashListParams {
   id: number; // user_id（沿用 list 的命名习惯）
   book_id?: number;
@@ -430,6 +457,131 @@ export default class BillService extends Service {
     } catch (error: any) {
       this.logger.error('Service - Bill - batchAdd - Error:', error.message);
       return new Error('批量添加账单失败');
+    }
+  }
+
+  // 导入冲突检测：查询指定账本/日期范围内的活跃账单
+  async findActiveBillsInRange({
+    user_id,
+    book_id = 0,
+    startDate,
+    endDate,
+  }: {
+    user_id: number;
+    book_id?: number;
+    startDate: string;
+    endDate: string;
+  }): Promise<ConflictBillRow[] | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    const safeBookId = Number(book_id) || 0;
+    try {
+      const sql = `
+        SELECT b.id, b.book_id, b.pay_type, b.amount,
+               DATE_FORMAT(b.date, '%Y-%m-%d %H:%i:%s') AS date,
+               COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name
+        FROM bill b
+        LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
+        WHERE b.user_id = ? AND b.book_id = ? AND b.deleted_at IS NULL AND b.date BETWEEN ? AND ?
+        ORDER BY b.id ASC
+      `;
+      const rows = await app.mysql.query(sql, [
+        user_id,
+        safeBookId,
+        `${startDate} 00:00:00`,
+        `${endDate} 23:59:59`,
+      ]);
+      return (rows || []).map((row: any) => ({
+        id: Number(row.id),
+        book_id: Number(row.book_id) || 0,
+        date: formatBillDateTime(row.date),
+        amount: normalizeAmount(row.amount),
+        pay_type: normalizePayType(row.pay_type),
+        type_name: String(row.type_name || ''),
+        remark: row.remark,
+      }));
+    } catch (error: any) {
+      this.logger.error('Service - Bill - findActiveBillsInRange - Error:', error.message);
+      return null;
+    }
+  }
+
+  // 冲突策略 overwrite：按 id 覆盖命中账单的关键字段并递增版本号
+  async overwriteBills(user_id: number, items: OverwriteBillItem[]): Promise<number | Error> {
+    if (!this.checkDatabase()) return new Error('Database is disabled');
+    if (items.length === 0) return 0;
+    const { app } = this;
+    let affected = 0;
+    try {
+      for (const item of items) {
+        const result: any = await app.mysql.query(
+          `
+            UPDATE bill SET type_id = ?, type_name = ?, date = ?, remark = ?, version = version + 1
+            WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+          `,
+          [ item.type_id, item.type_name, item.date, item.remark, item.id, user_id ]
+        );
+        affected += Number(result && result.affectedRows) || 0;
+      }
+      return affected;
+    } catch (error: any) {
+      this.logger.error('Service - Bill - overwriteBills - Error:', error.message);
+      return new Error('覆盖导入账单失败');
+    }
+  }
+
+  // 导出账单（支持时间范围/账本/分类过滤，按时间升序）
+  async exportList({
+    user_id,
+    book_id = 0,
+    start,
+    end,
+    type_id = 0,
+    limit,
+  }: ExportListParams): Promise<Bill[] | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    const safeBookId = Number(book_id) || 0;
+    const safeTypeId = Number(type_id) || 0;
+    try {
+      const whereConditions = [ 'b.user_id = ?', 'b.book_id = ?', 'b.deleted_at IS NULL' ];
+      const params: (string | number)[] = [ user_id, safeBookId ];
+      if (start) {
+        whereConditions.push('b.date >= ?');
+        params.push(`${start} 00:00:00`);
+      }
+      if (end) {
+        whereConditions.push('b.date <= ?');
+        params.push(`${end} 23:59:59`);
+      }
+      if (safeTypeId) {
+        whereConditions.push('b.type_id = ?');
+        params.push(safeTypeId);
+      }
+
+      let sql = `
+        SELECT b.id, b.book_id, b.pay_type, b.amount,
+               DATE_FORMAT(b.date, '%Y-%m-%d %H:%i:%s') AS date, b.type_id,
+               COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name, b.remark
+        FROM bill b
+        LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
+        WHERE ${whereConditions.join(' AND ')}
+        ORDER BY b.date ASC, b.id ASC
+      `;
+      if (limit && limit > 0) {
+        sql += ' LIMIT ?';
+        params.push(limit);
+      }
+
+      const rows = await app.mysql.query(sql, params);
+      return (rows || []).map((row: any) => ({
+        ...row,
+        pay_type: normalizePayType(row.pay_type),
+        amount: normalizeAmount(row.amount),
+      }));
+    } catch (error: any) {
+      this.logger.error('Service - Bill - exportList - Error:', error.message);
+      return null;
     }
   }
 

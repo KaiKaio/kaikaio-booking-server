@@ -1682,5 +1682,145 @@ describe('test/app/service/bill.test.ts', () => {
         assert.strictEqual(normalizeAmount(Infinity), 0);
       });
     });
+
+    describe('issue #31 导入冲突与导出', () => {
+      it('findActiveBillsInRange() 查询活跃账单并归一化类型', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return [
+              { id: '5', book_id: '2', pay_type: '1', amount: '100.00', date: '2026-03-18 12:00:00', type_name: '餐饮' },
+            ];
+          },
+        });
+
+        const rows = await ctx.service.bill.findActiveBillsInRange({
+          user_id: 1,
+          book_id: 2,
+          startDate: '2026-03-01',
+          endDate: '2026-03-31',
+        });
+
+        assert(rows && rows.length === 1);
+        assert.strictEqual(rows[0].id, 5);
+        assert.strictEqual(rows[0].book_id, 2);
+        assert.strictEqual(rows[0].amount, 100);
+        assert.strictEqual(rows[0].pay_type, 1);
+        assert.strictEqual(rows[0].type_name, '餐饮');
+        assert(capturedSql.includes('b.deleted_at IS NULL'));
+        assert(capturedSql.includes('b.date BETWEEN ? AND ?'));
+        assert.deepStrictEqual(capturedParams, [ 1, 2, '2026-03-01 00:00:00', '2026-03-31 23:59:59' ]);
+      });
+
+      it('findActiveBillsInRange() 数据库异常返回 null', async () => {
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('db down');
+          },
+        });
+        const rows = await ctx.service.bill.findActiveBillsInRange({
+          user_id: 1,
+          startDate: '2026-03-01',
+          endDate: '2026-03-31',
+        });
+        assert.strictEqual(rows, null);
+      });
+
+      it('overwriteBills() 按 id + user_id 覆盖并递增 version', async () => {
+        const captured: Array<{ sql: string; params: any[] }> = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            captured.push({ sql, params });
+            return { affectedRows: 1 };
+          },
+        });
+
+        const result = await ctx.service.bill.overwriteBills(1, [
+          { id: 9, type_id: 3, type_name: '餐饮', date: '2026-03-18 12:00:00', remark: '新备注' },
+        ]);
+
+        assert.strictEqual(result, 1);
+        assert.strictEqual(captured.length, 1);
+        assert(captured[0].sql.includes('version = version + 1'));
+        assert(captured[0].sql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL'));
+        assert.deepStrictEqual(captured[0].params, [ 3, '餐饮', '2026-03-18 12:00:00', '新备注', 9, 1 ]);
+      });
+
+      it('overwriteBills() 空列表不查询且异常返回 Error', async () => {
+        let called = false;
+        mock(app, 'mysql', {
+          query: async () => {
+            called = true;
+            throw new Error('db down');
+          },
+        });
+        const empty = await ctx.service.bill.overwriteBills(1, []);
+        assert.strictEqual(empty, 0);
+        assert.strictEqual(called, false);
+
+        const failed = await ctx.service.bill.overwriteBills(1, [
+          { id: 9, type_id: 3, type_name: '餐饮', date: '2026-03-18 12:00:00', remark: '' },
+        ]);
+        assert(failed instanceof Error);
+      });
+
+      it('exportList() 支持时间范围/账本/分类/limit 过滤并归一化输出', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return [
+              { id: 1, book_id: 0, pay_type: '2', amount: '88.50', date: '2026-03-01 12:00:00', type_id: '2', type_name: '工资', remark: '' },
+            ];
+          },
+        });
+
+        const rows = await ctx.service.bill.exportList({
+          user_id: 1,
+          book_id: 0,
+          start: '2026-03-01',
+          end: '2026-03-31',
+          type_id: 2,
+          limit: 101,
+        });
+
+        assert(rows && rows.length === 1);
+        assert.strictEqual(rows[0].pay_type, 2);
+        assert.strictEqual(rows[0].amount, 88.5);
+        assert(capturedSql.includes('b.deleted_at IS NULL'));
+        assert(capturedSql.includes('b.date >= ?'));
+        assert(capturedSql.includes('b.date <= ?'));
+        assert(capturedSql.includes('b.type_id = ?'));
+        assert(capturedSql.includes('LIMIT ?'));
+        assert.deepStrictEqual(capturedParams, [ 1, 0, '2026-03-01 00:00:00', '2026-03-31 23:59:59', 2, 101 ]);
+      });
+
+      it('exportList() 无范围时不加日期条件，异常返回 null', async () => {
+        let capturedSql = '';
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            capturedSql = sql;
+            return [];
+          },
+        });
+        const empty = await ctx.service.bill.exportList({ user_id: 1 });
+        assert(Array.isArray(empty) && empty.length === 0);
+        assert(!capturedSql.includes('b.date >='));
+        assert(!capturedSql.includes('LIMIT ?'));
+
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('db down');
+          },
+        });
+        const failed = await ctx.service.bill.exportList({ user_id: 1 });
+        assert.strictEqual(failed, null);
+      });
+    });
   });
 });
