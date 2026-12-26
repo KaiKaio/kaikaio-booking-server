@@ -195,7 +195,8 @@ export default class UserController extends Controller {
       });
 
       const data: any = remoteResponse.data;
-      if (data && data.code === 200) {
+      const remoteOk = remoteResponse.status >= 200 && remoteResponse.status < 300 && data && (data.code === 0 || data.code === 200);
+      if (remoteOk) {
         const token = data.token || data.accessToken;
         if (token) {
           try {

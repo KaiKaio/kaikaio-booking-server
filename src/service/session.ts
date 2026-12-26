@@ -51,19 +51,23 @@ export default class SessionService extends Service {
       try {
         decoded = verifyAccessToken(token, app.config.jwt.secret);
       } catch (error: any) {
+        this.logger.warn('[session.register] token verify failed, skip persist: %s', error.message);
         // 解不出 payload（含 userId）则不落库
         return;
       }
 
       const userId = this.extractUserId(decoded);
-      if (!userId) return;
+      if (!userId) {
+        this.logger.warn('[session.register] decoded payload has no userid, skip persist');
+        return;
+      }
 
       const jti = decoded?.jti ? String(decoded.jti) : null;
       const expiresAt = typeof decoded.exp === 'number' && decoded.exp > 0
         ? dayjs(decoded.exp * 1000)
         : dayjs().add(FALLBACK_TTL_HOURS, 'hour');
 
-      await app.mysql.insert('user_session', {
+      const insertResult = await app.mysql.insert('user_session', {
         user_id: userId,
         jti,
         token_hash: tokenHash,
@@ -72,6 +76,11 @@ export default class SessionService extends Service {
         expires_at: expiresAt.format('YYYY-MM-DD HH:mm:ss'),
         revoked: 0,
       });
+
+      this.logger.info('[session.register] persisted session id=%s user_id=%s jti=%s', insertResult.insertId, userId, jti);
+      if (jti === null) {
+        this.logger.info('[session.register] token has no jti, expires_at fallback to +8h');
+      }
     } catch (error: any) {
       this.logger.error('Service - Session - register - Error:', error.message);
     }
