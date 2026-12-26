@@ -270,7 +270,7 @@ describe('test/app/service/bill.test.ts', () => {
         assert(capturedSql.includes('GROUP BY b.type_id'));
         assert(capturedSql.includes('COALESCE(NULLIF(t.name, \'\'), b.type_name)'));
         assert(capturedSql.includes('ORDER BY amount DESC'));
-        assert.deepStrictEqual(capturedParams, [ 1, '2026-01-01 00:00:00', '2026-12-31 23:59:59' ]);
+        assert.deepStrictEqual(capturedParams, [ 1, 0, '2026-01-01 00:00:00', '2026-12-31 23:59:59' ]); // issue #33 新增 book_id 参数
         assert.strictEqual(result[0].type_id, 1);
         assert.strictEqual(result[0].type_name, '餐饮');
         assert.strictEqual(typeof result[0].amount, 'number');
@@ -297,7 +297,7 @@ describe('test/app/service/bill.test.ts', () => {
         });
 
         assert(result);
-        assert.deepStrictEqual(capturedParams, [ 1, '2026-01-01 08:00:00', '2026-12-31 18:00:00' ]);
+        assert.deepStrictEqual(capturedParams, [ 1, 0, '2026-01-01 08:00:00', '2026-12-31 18:00:00' ]); // issue #33 新增 book_id 参数
       });
 
       it('should return null on query error', async () => {
@@ -901,6 +901,225 @@ describe('test/app/service/bill.test.ts', () => {
         assert(result === null);
       });
     });
+    describe('issue #33 多账本 book_id', () => {
+      it('list() 缺省 book_id 时四条 SQL 均含 book_id 条件且 params 含 0，SELECT 含 b.book_id', async () => {
+        const captured: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            captured.push({ sql, params });
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 0 }];
+            if (sql.includes('SUM(amount)')) return [{ 'SUM(amount)': 0 }];
+            return [];
+          },
+        });
+
+        await ctx.service.bill.list({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+          pageNum: 1,
+          pageSize: 10,
+        });
+
+        const main = captured.find(c => c.sql.includes('LEFT JOIN type'));
+        assert(main);
+        assert(main.sql.includes('b.book_id'));
+        assert(main.sql.includes('b.book_id = ?'));
+        assert.deepStrictEqual(main.params, [ 1, 0, '2026-01-01 00:00:00', '2026-12-31 23:59:59', 10, 0 ]);
+        assert.strictEqual(captured.length, 4);
+        assert(captured.every(c => c.sql.includes('book_id = ?')));
+        assert(captured.every(c => c.params.includes(0)));
+      });
+
+      it('list() 显式 book_id 时 params 含 5', async () => {
+        const captured: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            captured.push({ sql, params });
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 0 }];
+            if (sql.includes('SUM(amount)')) return [{ 'SUM(amount)': 0 }];
+            return [];
+          },
+        });
+
+        await ctx.service.bill.list({
+          id: 1,
+          book_id: 5,
+          start: '2026-01-01',
+          end: '2026-12-31',
+          pageNum: 1,
+          pageSize: 10,
+        });
+
+        assert.strictEqual(captured.length, 4);
+        assert(captured.every(c => c.sql.includes('book_id = ?')));
+        assert(captured.every(c => c.params.includes(5)));
+      });
+
+      it('typeBreakdown() SQL 含 book_id 条件且 params 顺序正确', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return [];
+          },
+        });
+
+        await ctx.service.bill.typeBreakdown({
+          id: 1,
+          book_id: 5,
+          start: '2026-01-01',
+          end: '2026-12-31',
+        });
+
+        assert(capturedSql.includes('b.book_id = ?'));
+        assert.deepStrictEqual(capturedParams, [ 1, 5, '2026-01-01 00:00:00', '2026-12-31 23:59:59' ]);
+      });
+
+      it('getEarliestItemDate() / getMonthList() SQL 含 book_id 条件', async () => {
+        const captured: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            captured.push({ sql, params });
+            return [];
+          },
+        });
+
+        await ctx.service.bill.getEarliestItemDate({ user_id: '1', book_id: 5 });
+        await ctx.service.bill.getMonthList({ user_id: '1', book_id: 5 });
+
+        assert(captured[0].sql.includes('book_id = ?'));
+        assert.deepStrictEqual(captured[0].params, [ '1', 5 ]);
+        assert(captured[1].sql.includes('book_id = ?'));
+        assert.deepStrictEqual(captured[1].params, [ '1', 5 ]);
+      });
+
+      it('queyBillByMonthly() SQL 含 book_id 条件且 params 含 book_id', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return [];
+          },
+        });
+
+        await ctx.service.bill.queyBillByMonthly({
+          user_id: 1,
+          book_id: 5,
+          startMonth: '2026-01-01',
+          endMonth: '2026-12-31',
+        });
+
+        assert(capturedSql.includes('book_id = ?'));
+        assert.deepStrictEqual(capturedParams, [ 1, 5, '2026-01-01 00:00:00', '2026-12-31 23:59:59' ]);
+      });
+
+      it('findRecurring() SQL 与 params 含 book_id（缺省 0 / 显式 7）', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql;
+            capturedParams = params;
+            return [];
+          },
+        });
+
+        await ctx.service.bill.findRecurring(1, 'cfg-1', '2026-01-01');
+        assert(capturedSql.includes('book_id = ?'));
+        assert.deepStrictEqual(capturedParams, [ 1, 0, 'cfg-1', '2026-01-01' ]);
+
+        capturedParams = [];
+        await ctx.service.bill.findRecurring(1, 'cfg-1', '2026-01-01', 7);
+        assert.deepStrictEqual(capturedParams, [ 1, 7, 'cfg-1', '2026-01-01' ]);
+      });
+
+      it('add() insert 参数含 book_id（缺省 0 / 显式 7）', async () => {
+        let inserted: any = null;
+        mock(app, 'mysql', {
+          query: async () => undefined,
+          insert: async (_table: string, params: any) => {
+            inserted = params;
+            return { affectedRows: 1, insertId: 10 };
+          },
+          get: async () => ({
+            id: 10,
+            user_id: 1,
+            book_id: inserted.book_id,
+            pay_type: 1,
+            amount: '10.00',
+            date: '2026-01-01 00:00:00',
+            type_id: 1,
+            type_name: '餐饮',
+          }),
+        });
+
+        await ctx.service.bill.add({
+          user_id: 1,
+          pay_type: 1,
+          amount: 10,
+          date: '2026-01-01',
+          type_id: 1,
+          type_name: '餐饮',
+        });
+        assert.strictEqual(inserted.book_id, 0);
+
+        await ctx.service.bill.add({
+          user_id: 1,
+          book_id: 7,
+          pay_type: 1,
+          amount: 10,
+          date: '2026-01-01',
+          type_id: 1,
+          type_name: '餐饮',
+        });
+        assert.strictEqual(inserted.book_id, 7);
+      });
+
+      it('moveBook() 捕获 update 的 book_id 与 where，affectedRows 0 返回 null', async () => {
+        let capturedTable: any;
+        let capturedRow: any;
+        let capturedOption: any;
+        mock(app, 'mysql', {
+          update: async (table: string, row: any, option: any) => {
+            capturedTable = table;
+            capturedRow = row;
+            capturedOption = option;
+            return { affectedRows: 1 };
+          },
+          get: async () => ({
+            id: 2,
+            user_id: 1,
+            book_id: 7,
+            pay_type: 1,
+            amount: '10.00',
+            date: '2026-01-02 00:00:00',
+            type_id: 1,
+            type_name: '餐饮',
+          }),
+        });
+
+        const result = await ctx.service.bill.moveBook(2, 1, 7);
+        assert.strictEqual(capturedTable, 'bill');
+        assert.deepStrictEqual(capturedRow, { book_id: 7 });
+        assert.deepStrictEqual(capturedOption.where, { id: 2, user_id: 1 });
+        assert(result);
+        assert.strictEqual(result.book_id, 7);
+      });
+
+      it('moveBook() affectedRows 0 返回 null', async () => {
+        mock(app, 'mysql', {
+          update: async () => ({ affectedRows: 0 }),
+        });
+        const missing = await ctx.service.bill.moveBook(999, 1, 0);
+        assert.strictEqual(missing, null);
+      });
+    });
+
     describe('normalizePayType() / normalizeAmount()', () => {
       it('normalizePayType should accept number, numeric string and whitespace string', () => {
         assert.strictEqual(normalizePayType(1), 1);

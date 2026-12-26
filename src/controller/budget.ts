@@ -7,6 +7,11 @@ import { isValidTimeZone } from '../utils/billDate';
 
 dayjs.extend(customParseFormat);
 
+const parseBookId = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? n : 0;
+};
+
 export default class BudgetController extends Controller {
   /**
    * @swagger
@@ -17,6 +22,13 @@ export default class BudgetController extends Controller {
    *     tags: [Budget]
    *     security:
    *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取预算配置
@@ -27,6 +39,7 @@ export default class BudgetController extends Controller {
    */
   async list(): Promise<void> {
     const { ctx } = this;
+    const bookId = parseBookId((ctx.query as any).book_id);
     try {
       const user_id = ctx.state.user.userid;
       if (!user_id && user_id !== 0) {
@@ -38,7 +51,7 @@ export default class BudgetController extends Controller {
         return;
       }
 
-      const result = await ctx.service.budget.list(user_id);
+      const result = await ctx.service.budget.list(user_id, bookId);
       if (!result) {
         ctx.body = {
           code: 500,
@@ -92,6 +105,10 @@ export default class BudgetController extends Controller {
    *               amount:
    *                 type: number
    *                 description: 预算金额，> 0 且 <= 100000000
+   *               book_id:
+   *                 type: integer
+   *                 default: 0
+   *                 description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 保存成功
@@ -102,10 +119,11 @@ export default class BudgetController extends Controller {
    */
   async save(): Promise<void> {
     const { ctx } = this;
-    const { scope, categoryId, amount } = ctx.request.body as {
+    const { scope, categoryId, amount, book_id: bookIdParam } = ctx.request.body as {
       scope: string;
       categoryId?: number;
       amount: number;
+      book_id?: number | string;
     };
 
     if (!scope || ![ 'total', 'category' ].includes(scope)) {
@@ -160,8 +178,19 @@ export default class BudgetController extends Controller {
         }
       }
 
+      const bookId = parseBookId(bookIdParam);
+      if (bookId !== 0 && !(await ctx.service.books.assertOwned(user_id, bookId))) {
+        ctx.body = {
+          code: 400,
+          msg: '账本不存在',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
       const result = await ctx.service.budget.save({
         user_id,
+        book_id: bookId,
         scope,
         category_id: scope === 'category' ? Number(categoryId) : 0,
         amount: amountNum,
@@ -214,6 +243,10 @@ export default class BudgetController extends Controller {
    *               categoryId:
    *                 type: integer
    *                 description: 分类ID，scope=category 时必填
+   *               book_id:
+   *                 type: integer
+   *                 default: 0
+   *                 description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 删除成功
@@ -224,9 +257,10 @@ export default class BudgetController extends Controller {
    */
   async delete(): Promise<void> {
     const { ctx } = this;
-    const { scope, categoryId } = ctx.request.body as {
+    const { scope, categoryId, book_id: bookIdParam } = ctx.request.body as {
       scope: string;
       categoryId?: number;
+      book_id?: number | string;
     };
 
     if (!scope || ![ 'total', 'category' ].includes(scope) || (scope === 'category' && !categoryId)) {
@@ -251,6 +285,7 @@ export default class BudgetController extends Controller {
 
       const result = await ctx.service.budget.delete({
         user_id,
+        book_id: parseBookId(bookIdParam),
         scope,
         category_id: scope === 'category' ? Number(categoryId) : 0,
       });
@@ -300,6 +335,12 @@ export default class BudgetController extends Controller {
    *           type: string
    *         required: true
    *         description: IANA 时区名
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取预算进度
@@ -335,7 +376,7 @@ export default class BudgetController extends Controller {
         return;
       }
 
-      const result = await ctx.service.budget.progress(user_id, month, timezoneStr);
+      const result = await ctx.service.budget.progress(user_id, month, timezoneStr, parseBookId((ctx.query as any).book_id));
       if (!result) {
         ctx.body = {
           code: 500,
@@ -382,6 +423,12 @@ export default class BudgetController extends Controller {
    *           type: string
    *         required: true
    *         description: IANA 时区名
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取月度预算配置
@@ -417,7 +464,7 @@ export default class BudgetController extends Controller {
         return;
       }
 
-      const result = await ctx.service.budget.getMonthlyConfig(user_id, month);
+      const result = await ctx.service.budget.getMonthlyConfig(user_id, month, parseBookId((ctx.query as any).book_id));
       if (!result) {
         ctx.body = {
           code: 500,
@@ -475,6 +522,10 @@ export default class BudgetController extends Controller {
    *               amount:
    *                 type: number
    *                 description: 预算金额，> 0 且 <= 100000000
+   *               book_id:
+   *                 type: integer
+   *                 default: 0
+   *                 description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 保存成功
@@ -485,11 +536,12 @@ export default class BudgetController extends Controller {
    */
   async monthlySave(): Promise<void> {
     const { ctx } = this;
-    const { month, scope, categoryId, amount } = ctx.request.body as {
+    const { month, scope, categoryId, amount, book_id: bookIdParam } = ctx.request.body as {
       month?: string;
       scope?: string;
       categoryId?: number;
       amount?: number;
+      book_id?: number | string;
     };
 
     if (
@@ -547,8 +599,19 @@ export default class BudgetController extends Controller {
         }
       }
 
+      const bookId = parseBookId(bookIdParam);
+      if (bookId !== 0 && !(await ctx.service.books.assertOwned(user_id, bookId))) {
+        ctx.body = {
+          code: 400,
+          msg: '账本不存在',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
       const result = await ctx.service.budget.saveMonthly({
         user_id,
+        book_id: bookId,
         month,
         scope,
         category_id: scope === 'category' ? Number(categoryId) : 0,
@@ -606,6 +669,10 @@ export default class BudgetController extends Controller {
    *               categoryId:
    *                 type: integer
    *                 description: 分类ID，scope=category 时必填
+   *               book_id:
+   *                 type: integer
+   *                 default: 0
+   *                 description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 删除成功
@@ -616,10 +683,11 @@ export default class BudgetController extends Controller {
    */
   async monthlyDelete(): Promise<void> {
     const { ctx } = this;
-    const { month, scope, categoryId } = ctx.request.body as {
+    const { month, scope, categoryId, book_id: bookIdParam } = ctx.request.body as {
       month?: string;
       scope?: string;
       categoryId?: number;
+      book_id?: number | string;
     };
 
     if (
@@ -648,6 +716,7 @@ export default class BudgetController extends Controller {
 
       const result = await ctx.service.budget.deleteMonthly({
         user_id,
+        book_id: parseBookId(bookIdParam),
         month,
         scope,
         category_id: scope === 'category' ? Number(categoryId) : 0,
@@ -698,6 +767,12 @@ export default class BudgetController extends Controller {
    *           type: string
    *         required: true
    *         description: IANA 时区名
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取月度预算进度
@@ -733,7 +808,7 @@ export default class BudgetController extends Controller {
         return;
       }
 
-      const result = await ctx.service.budget.monthlyProgress(user_id, month, timezoneStr);
+      const result = await ctx.service.budget.monthlyProgress(user_id, month, timezoneStr, parseBookId((ctx.query as any).book_id));
       if (!result) {
         ctx.body = {
           code: 500,
@@ -786,6 +861,12 @@ export default class BudgetController extends Controller {
    *           type: string
    *         required: true
    *         description: IANA 时区名
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取历史预算达成率
@@ -826,7 +907,7 @@ export default class BudgetController extends Controller {
         return;
       }
 
-      const result = await ctx.service.budget.history(user_id, startMonth, endMonth, timezoneStr);
+      const result = await ctx.service.budget.history(user_id, startMonth, endMonth, timezoneStr, parseBookId((ctx.query as any).book_id));
       if (!result) {
         ctx.body = {
           code: 500,

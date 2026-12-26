@@ -20,6 +20,7 @@ export interface ApiResponse<T = any> {
 export interface Bill {
   id?: number;
   user_id: number;
+  book_id?: number; // 账本ID，0=默认账本
   type_id: number;
   type_name?: string;
   amount: number;
@@ -36,6 +37,7 @@ export interface Bill {
 export interface Budget {
   id?: number;
   user_id: string | number;
+  book_id?: number; // 账本ID，0=默认账本
   scope: 'total' | 'category'; // total: 月度总预算, category: 分类预算
   category_id: number; // scope=total 时为 0
   amount: number;

@@ -824,6 +824,8 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.data.imported, 2);
         assert.strictEqual(res.body.data.invalid, 0);
         assert.strictEqual(captured.length, 2);
+        // issue #33: 导入固定落默认账本
+        assert(captured.every(row => row.book_id === 0));
 
         // Clean up
         fs.unlinkSync(tmpFile);
@@ -1000,6 +1002,172 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(res.body.code === 200);
         assert(res.body.data.id === 1);
         assert.deepEqual(capturedWhere, { id: 1, user_id: 1 });
+      });
+    });
+
+    describe('issue #33 多账本', () => {
+      it('list() query book_id=5 时 params 含 5，不带时为 0，非法值回落 0 且返回 200', async () => {
+        const token = createToken(1);
+        const capturedMainParams: any[][] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('LEFT JOIN type')) {
+              capturedMainParams.push(params);
+              return [];
+            }
+            if (sql.includes('SELECT COUNT(*)')) return [{ 'COUNT(*)': 0 }];
+            if (sql.includes('SUM(amount)')) return [{ 'SUM(amount)': 0 }];
+            return [];
+          },
+        });
+        const baseQuery = { start: '2026-01-01', end: '2026-12-31', page: 1, page_size: 10 };
+
+        const withBook = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query({ ...baseQuery, book_id: 5 });
+        assert.strictEqual(withBook.status, 200);
+        assert.strictEqual(withBook.body.code, 200);
+        assert(capturedMainParams[0].includes(5));
+
+        const withoutBook = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query(baseQuery);
+        assert.strictEqual(withoutBook.body.code, 200);
+        assert(capturedMainParams[1].includes(0));
+
+        const invalid = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query({ ...baseQuery, book_id: 'abc' });
+        assert.strictEqual(invalid.status, 200);
+        assert.strictEqual(invalid.body.code, 200);
+        assert(capturedMainParams[2].includes(0));
+      });
+
+      it('add() book_id=9 且无此账本返回 400，book_id=0 不查 books', async () => {
+        const token = createToken(1);
+        let booksQueryCount = 0;
+        let insertCalled = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('FROM books')) {
+              booksQueryCount++;
+              return [];
+            }
+            return undefined;
+          },
+          insert: async () => {
+            insertCalled++;
+            return { affectedRows: 1, insertId: 1 };
+          },
+          get: async () => ({
+            id: 1,
+            user_id: 1,
+            amount: 10,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: '2026-03-18 00:00:00',
+          }),
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({
+            amount: 10,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: '2026-03-18',
+            book_id: 9,
+          });
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(res.body.msg, '账本不存在');
+        assert.strictEqual(booksQueryCount, 1);
+        assert.strictEqual(insertCalled, 0);
+
+        booksQueryCount = 0;
+        const ok = await app.httpRequest()
+          .post('/api/bill/add')
+          .set('Authorization', token)
+          .send({
+            amount: 10,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: '2026-03-18',
+            book_id: 0,
+          });
+        assert.strictEqual(ok.body.code, 200);
+        assert.strictEqual(booksQueryCount, 0);
+        assert.strictEqual(insertCalled, 1);
+      });
+
+      it('moveBook() 缺 id 返回 400', async () => {
+        const token = createToken(1);
+        const res = await app.httpRequest()
+          .post('/api/bill/moveBook')
+          .set('Authorization', token)
+          .send({ book_id: 1 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(res.body.msg, '参数错误');
+      });
+
+      it('moveBook() 成功返回含 book_id 的账单', async () => {
+        const token = createToken(1);
+        let capturedRow: any;
+        let capturedOption: any;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('FROM books')) return [{ id: 7 }];
+            return undefined;
+          },
+          update: async (_table: string, row: any, option: any) => {
+            capturedRow = row;
+            capturedOption = option;
+            return { affectedRows: 1 };
+          },
+          get: async () => ({
+            id: 2,
+            user_id: 1,
+            book_id: 7,
+            amount: 10,
+            type_id: '1',
+            type_name: '餐饮',
+            pay_type: '1',
+            date: '2026-03-18 00:00:00',
+          }),
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/bill/moveBook')
+          .set('Authorization', token)
+          .send({ id: 2, book_id: 7 });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.data.id, 2);
+        assert.strictEqual(res.body.data.book_id, 7);
+        assert.deepStrictEqual(capturedRow, { book_id: 7 });
+        assert.deepStrictEqual(capturedOption.where, { id: 2, user_id: 1 });
+      });
+
+      it('moveBook() affectedRows 0 返回 404', async () => {
+        const token = createToken(1);
+        mock(app, 'mysql', {
+          update: async () => ({ affectedRows: 0 }),
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/moveBook')
+          .set('Authorization', token)
+          .send({ id: 999, book_id: 0 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 404);
+        assert.strictEqual(res.body.msg, '记录不存在或无权修改');
       });
     });
   });

@@ -41,18 +41,19 @@ export default class BudgetService extends Service {
   }
 
   // 查询用户预算配置列表（分类预算联表取分类名）
-  async list(user_id: string | number): Promise<{ totalBudget: any; categoryBudgets: any[] } | null> {
+  async list(user_id: string | number, book_id: number = 0): Promise<{ totalBudget: any; categoryBudgets: any[] } | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     try {
       const sql = `
-        SELECT b.id, b.scope, b.category_id, b.amount, b.updated_at, t.name AS category_name
+        SELECT b.id, b.book_id, b.scope, b.category_id, b.amount, b.updated_at, t.name AS category_name
         FROM budget b
         LEFT JOIN type t ON t.id = b.category_id AND t.is_delete = 0
-        WHERE b.user_id = ?
+        WHERE b.user_id = ? AND b.book_id = ?
         ORDER BY b.category_id ASC
       `;
-      const rows: BudgetRow[] = await app.mysql.query(sql, [ user_id ]);
+      const rows: BudgetRow[] = await app.mysql.query(sql, [ user_id, safeBookId ]);
 
       let totalBudget: any = null;
       const categoryBudgets: any[] = [];
@@ -95,24 +96,27 @@ export default class BudgetService extends Service {
     }
   }
 
-  // 按 (scope, categoryId) upsert 预算
+  // 按 (book_id, scope, categoryId) upsert 预算
   async save(params: {
     user_id: string | number;
+    book_id?: number;
     scope: string;
     category_id: number;
     amount: number;
   }): Promise<any | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const bookId = Number(params.book_id) || 0;
     const updatedAt = Date.now();
     try {
       const sql = `
-        INSERT INTO budget (user_id, scope, category_id, amount, updated_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO budget (user_id, book_id, scope, category_id, amount, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE amount = VALUES(amount), updated_at = VALUES(updated_at)
       `;
       await app.mysql.query(sql, [
         params.user_id,
+        bookId,
         params.scope,
         params.category_id,
         params.amount.toFixed(2),
@@ -124,9 +128,9 @@ export default class BudgetService extends Service {
         SELECT b.id, b.scope, b.category_id, b.amount, b.updated_at, t.name AS category_name
         FROM budget b
         LEFT JOIN type t ON t.id = b.category_id AND t.is_delete = 0
-        WHERE b.user_id = ? AND b.scope = ? AND b.category_id = ?
+        WHERE b.user_id = ? AND b.book_id = ? AND b.scope = ? AND b.category_id = ?
         `,
-        [ params.user_id, params.scope, params.category_id ]
+        [ params.user_id, bookId, params.scope, params.category_id ]
       );
       if (!rows || rows.length === 0) return null;
       const row = rows[0];
@@ -152,15 +156,17 @@ export default class BudgetService extends Service {
   // 删除预算（幂等：删除不存在的预算也返回成功）
   async delete(params: {
     user_id: string | number;
+    book_id?: number;
     scope: string;
     category_id: number;
   }): Promise<MysqlResult | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const bookId = Number(params.book_id) || 0;
     try {
       const result = await app.mysql.query(
-        'DELETE FROM budget WHERE user_id = ? AND scope = ? AND category_id = ?',
-        [ params.user_id, params.scope, params.category_id ]
+        'DELETE FROM budget WHERE user_id = ? AND book_id = ? AND scope = ? AND category_id = ?',
+        [ params.user_id, bookId, params.scope, params.category_id ]
       );
       return result as unknown as MysqlResult;
     } catch (error: any) {
@@ -170,23 +176,24 @@ export default class BudgetService extends Service {
   }
 
   // 统计当月支出：总维度 + 分类维度（pay_type = 1），月份边界按传入 IANA 时区计算
-  async getMonthExpense(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<{
+  async getMonthExpense(user_id: string | number, month: string, timezoneStr = 'UTC', book_id: number = 0): Promise<{
     total: number;
     byCategory: Record<number, number>;
   } | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     try {
       // 月初（含）到下月初（不含）边界：使用左闭右开区间替代 DATE_FORMAT，便于走 date 索引
       const monthStart = dayjs.tz(`${month}-01`, timezoneStr).startOf('month');
       const startStr = monthStart.format('YYYY-MM-DD HH:mm:ss');
       const endStr = monthStart.add(1, 'month').startOf('month').format('YYYY-MM-DD HH:mm:ss');
-      const rangeParams = [ user_id, startStr, endStr ];
+      const rangeParams = [ user_id, safeBookId, startStr, endStr ];
 
       const totalSql = `
         SELECT COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND pay_type = 1 AND date >= ? AND date < ?
+        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ?
       `;
       const totalRows = await app.mysql.query(totalSql, rangeParams);
       const total = Number(totalRows[0].total) || 0;
@@ -194,7 +201,7 @@ export default class BudgetService extends Service {
       const categorySql = `
         SELECT type_id, COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND pay_type = 1 AND date >= ? AND date < ?
+        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ?
         GROUP BY type_id
       `;
       const categoryRows = await app.mysql.query(categorySql, rangeParams);
@@ -210,10 +217,10 @@ export default class BudgetService extends Service {
   }
 
   // 月度预算进度
-  async progress(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<any | null> {
-    const config = await this.list(user_id);
+  async progress(user_id: string | number, month: string, timezoneStr = 'UTC', book_id: number = 0): Promise<any | null> {
+    const config = await this.list(user_id, book_id);
     if (!config) return null;
-    const expense = await this.getMonthExpense(user_id, month, timezoneStr);
+    const expense = await this.getMonthExpense(user_id, month, timezoneStr, book_id);
     if (!expense) return null;
 
     const round4 = (num: number) => Math.round(num * 10000) / 10000;
@@ -243,22 +250,23 @@ export default class BudgetService extends Service {
   }
 
   // 查询指定月份预算配置：优先月度快照，无快照行时回退默认配置（source 标明来源）
-  async getMonthlyConfig(user_id: string | number, month: string): Promise<any | null> {
+  async getMonthlyConfig(user_id: string | number, month: string, book_id: number = 0): Promise<any | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     try {
       const rows: MonthlyBudgetRow[] = await app.mysql.query(
         `
         SELECT m.id, m.month, m.scope, m.category_id, m.amount, m.carried_in, m.updated_at, t.name AS category_name
         FROM budget_monthly m
         LEFT JOIN type t ON t.id = m.category_id AND t.is_delete = 0
-        WHERE m.user_id = ? AND m.month = ?
+        WHERE m.user_id = ? AND m.book_id = ? AND m.month = ?
         ORDER BY m.category_id ASC
         `,
-        [ user_id, month ]
+        [ user_id, safeBookId, month ]
       );
       if (!rows || rows.length === 0) {
-        const fallback = await this.list(user_id);
+        const fallback = await this.list(user_id, book_id);
         if (!fallback) return null;
         return { ...fallback, source: 'config' };
       }
@@ -290,9 +298,10 @@ export default class BudgetService extends Service {
     }
   }
 
-  // 保存月度预算快照（按 user_id + month + scope + category_id upsert）
+  // 保存月度预算快照（按 user_id + book_id + month + scope + category_id upsert）
   async saveMonthly(params: {
     user_id: string | number;
+    book_id?: number;
     month: string;
     scope: string;
     category_id: number;
@@ -301,15 +310,17 @@ export default class BudgetService extends Service {
     if (!this.checkDatabase()) return null;
     if (!params.month || !/^\d{4}-\d{2}$/.test(params.month)) return null;
     const { app } = this;
+    const bookId = Number(params.book_id) || 0;
     const updatedAt = Date.now();
     try {
       const sql = `
-        INSERT INTO budget_monthly (user_id, month, scope, category_id, amount, carried_in, updated_at)
-        VALUES (?, ?, ?, ?, ?, 0, ?)
+        INSERT INTO budget_monthly (user_id, book_id, month, scope, category_id, amount, carried_in, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?)
         ON DUPLICATE KEY UPDATE amount = VALUES(amount), updated_at = VALUES(updated_at)
       `;
       await app.mysql.query(sql, [
         params.user_id,
+        bookId,
         params.month,
         params.scope,
         params.category_id,
@@ -322,9 +333,9 @@ export default class BudgetService extends Service {
         SELECT m.id, m.month, m.scope, m.category_id, m.amount, m.carried_in, m.updated_at, t.name AS category_name
         FROM budget_monthly m
         LEFT JOIN type t ON t.id = m.category_id AND t.is_delete = 0
-        WHERE m.user_id = ? AND m.month = ? AND m.scope = ? AND m.category_id = ?
+        WHERE m.user_id = ? AND m.book_id = ? AND m.month = ? AND m.scope = ? AND m.category_id = ?
         `,
-        [ params.user_id, params.month, params.scope, params.category_id ]
+        [ params.user_id, bookId, params.month, params.scope, params.category_id ]
       );
       if (!rows || rows.length === 0) return null;
       const row = rows[0];
@@ -349,16 +360,18 @@ export default class BudgetService extends Service {
   // 删除月度预算快照（幂等）
   async deleteMonthly(params: {
     user_id: string | number;
+    book_id?: number;
     month: string;
     scope: string;
     category_id: number;
   }): Promise<MysqlResult | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const bookId = Number(params.book_id) || 0;
     try {
       const result = await app.mysql.query(
-        'DELETE FROM budget_monthly WHERE user_id = ? AND month = ? AND scope = ? AND category_id = ?',
-        [ params.user_id, params.month, params.scope, params.category_id ]
+        'DELETE FROM budget_monthly WHERE user_id = ? AND book_id = ? AND month = ? AND scope = ? AND category_id = ?',
+        [ params.user_id, bookId, params.month, params.scope, params.category_id ]
       );
       return result as unknown as MysqlResult;
     } catch (error: any) {
@@ -368,14 +381,14 @@ export default class BudgetService extends Service {
   }
 
   // 计算指定月份可滚入结余 = 上月（总预算 + 滚入 − 实际支出），下限 0（超支不滚负数）
-  async getCarryForward(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<number | null> {
+  async getCarryForward(user_id: string | number, month: string, timezoneStr = 'UTC', book_id: number = 0): Promise<number | null> {
     const prevMonth = dayjs.tz(`${month}-01`, timezoneStr).subtract(1, 'month').format('YYYY-MM');
-    const prevConfig = await this.getMonthlyConfig(user_id, prevMonth);
+    const prevConfig = await this.getMonthlyConfig(user_id, prevMonth, book_id);
     if (!prevConfig) return null;
 
     const prevAmount = prevConfig.totalBudget?.amount ?? 0;
     const prevCarriedIn = Number(prevConfig.totalBudget?.carriedIn ?? 0);
-    const prevExpense = await this.getMonthExpense(user_id, prevMonth, timezoneStr);
+    const prevExpense = await this.getMonthExpense(user_id, prevMonth, timezoneStr, book_id);
     if (!prevExpense) return null;
 
     const round2 = (num: number) => Math.round(num * 100) / 100;
@@ -383,10 +396,10 @@ export default class BudgetService extends Service {
   }
 
   // 月度预算进度（含结余滚入；分类不做滚动）
-  async monthlyProgress(user_id: string | number, month: string, timezoneStr = 'UTC'): Promise<any | null> {
-    const config = await this.getMonthlyConfig(user_id, month);
+  async monthlyProgress(user_id: string | number, month: string, timezoneStr = 'UTC', book_id: number = 0): Promise<any | null> {
+    const config = await this.getMonthlyConfig(user_id, month, book_id);
     if (!config) return null;
-    const expense = await this.getMonthExpense(user_id, month, timezoneStr);
+    const expense = await this.getMonthExpense(user_id, month, timezoneStr, book_id);
     if (!expense) return null;
 
     const round2 = (num: number) => Math.round(num * 100) / 100;
@@ -430,7 +443,8 @@ export default class BudgetService extends Service {
     user_id: string | number,
     startMonth: string,
     endMonth: string,
-    timezoneStr = 'UTC'
+    timezoneStr = 'UTC',
+    book_id: number = 0
   ): Promise<{ months: any[] } | null> {
     if (!this.checkDatabase()) return null;
     if (
@@ -442,6 +456,7 @@ export default class BudgetService extends Service {
     }
 
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     const round2 = (num: number) => Math.round(num * 100) / 100;
     const round4 = (num: number) => Math.round(num * 10000) / 10000;
     try {
@@ -464,10 +479,10 @@ export default class BudgetService extends Service {
       const expenseSql = `
         SELECT DATE_FORMAT(date, '%Y-%m') AS month, COALESCE(SUM(amount), 0) AS total
         FROM bill
-        WHERE user_id = ? AND pay_type = 1 AND date >= ? AND date < ?
+        WHERE user_id = ? AND book_id = ? AND pay_type = 1 AND date >= ? AND date < ?
         GROUP BY DATE_FORMAT(date, '%Y-%m')
       `;
-      const expenseRows: any[] = await app.mysql.query(expenseSql, [ user_id, rangeStart, rangeEnd ]);
+      const expenseRows: any[] = await app.mysql.query(expenseSql, [ user_id, safeBookId, rangeStart, rangeEnd ]);
       const expenseByMonth: Record<string, number> = {};
       (expenseRows || []).forEach(row => {
         expenseByMonth[String(row.month)] = Number(row.total) || 0;
@@ -477,9 +492,9 @@ export default class BudgetService extends Service {
       const snapshotSql = `
         SELECT month, scope, category_id, amount, carried_in, updated_at
         FROM budget_monthly
-        WHERE user_id = ? AND month BETWEEN ? AND ?
+        WHERE user_id = ? AND book_id = ? AND month BETWEEN ? AND ?
       `;
-      const snapshotRows: any[] = await app.mysql.query(snapshotSql, [ user_id, startMonth, endMonth ]);
+      const snapshotRows: any[] = await app.mysql.query(snapshotSql, [ user_id, safeBookId, startMonth, endMonth ]);
       const snapshotByMonth: Record<string, { amount: number; carriedIn: number }> = {};
       (snapshotRows || []).forEach(row => {
         const monthKey = String(row.month);
@@ -496,7 +511,7 @@ export default class BudgetService extends Service {
       let defaultAmount = 0;
       const hasConfigMonth = months.some(month => !snapshotByMonth[month]);
       if (hasConfigMonth) {
-        const defaultConfig = await this.list(user_id);
+        const defaultConfig = await this.list(user_id, book_id);
         if (!defaultConfig) return null;
         defaultAmount = Number(defaultConfig.totalBudget?.amount ?? 0);
       }

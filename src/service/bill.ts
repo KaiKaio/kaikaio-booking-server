@@ -3,6 +3,7 @@ import { Bill, MysqlResult } from '../types';
 
 interface ListParams {
   id: number;
+  book_id?: number;
   orderBy?: string;
   start: string;
   end: string;
@@ -14,6 +15,7 @@ interface ListParams {
 
 interface MonthlyQueryParams {
   user_id: number;
+  book_id?: number;
   startMonth: string;
   endMonth: string;
 }
@@ -28,6 +30,7 @@ interface BillListResult {
 
 interface TypeBreakdownParams {
   id: number;
+  book_id?: number;
   start: string;
   end: string;
 }
@@ -73,6 +76,7 @@ export default class BillService extends Service {
   // 获取账单列表
   async list({
     id,
+    book_id = 0,
     orderBy = 'DESC',
     start,
     end,
@@ -83,6 +87,7 @@ export default class BillService extends Service {
   }: ListParams): Promise<BillListResult | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
 
     // 验证 orderBy（白名单）
     const validOrderBy = [ 'ASC', 'DESC' ];
@@ -94,8 +99,8 @@ export default class BillService extends Service {
     const safeTypeId = parseInt(String(type_id)) || 0;
 
     // 构建 WHERE 条件
-    const whereConditions = [ 'user_id = ?' ];
-    const params: (string | number)[] = [ id ];
+    const whereConditions = [ 'user_id = ?', 'book_id = ?' ];
+    const params: (string | number)[] = [ id, safeBookId ];
 
     if (safeTypeId) {
       whereConditions.push('type_id = ?');
@@ -111,7 +116,7 @@ export default class BillService extends Service {
     // 构建主查询 SQL（LEFT JOIN type 取当前分类名，快照 type_name 仅作兜底）
     const mainWhereConditions = whereConditions.map(condition => `b.${condition}`);
     let sql = `
-      SELECT b.id, b.pay_type, b.amount, DATE_FORMAT(b.date, '%Y-%m-%d %H:%i:%s') AS date, b.type_id,
+      SELECT b.id, b.book_id, b.pay_type, b.amount, DATE_FORMAT(b.date, '%Y-%m-%d %H:%i:%s') AS date, b.type_id,
              COALESCE(NULLIF(t.name, ''), b.type_name) AS type_name, b.remark
       FROM bill b
       LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
@@ -180,9 +185,10 @@ export default class BillService extends Service {
   }
 
   // 按分类与收支类型聚合金额（/api/bill/data 收支构成），聚合下推到 SQL，按金额降序
-  async typeBreakdown({ id, start, end }: TypeBreakdownParams): Promise<TypeBreakdownItem[] | null> {
+  async typeBreakdown({ id, book_id = 0, start, end }: TypeBreakdownParams): Promise<TypeBreakdownItem[] | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     const startStr = start.length === 10 ? `${start} 00:00:00` : start;
     const endStr = end.length === 10 ? `${end} 23:59:59` : end;
     try {
@@ -193,11 +199,11 @@ export default class BillService extends Service {
                SUM(b.amount) AS amount
         FROM bill b
         LEFT JOIN type t ON t.id = b.type_id AND t.user_id = b.user_id
-        WHERE b.user_id = ? AND b.date BETWEEN ? AND ?
+        WHERE b.user_id = ? AND b.book_id = ? AND b.date BETWEEN ? AND ?
         GROUP BY b.type_id, type_name, b.pay_type
         ORDER BY amount DESC
       `;
-      const result = await app.mysql.query(sql, [ id, startStr, endStr ]);
+      const result = await app.mysql.query(sql, [ id, safeBookId, startStr, endStr ]);
       return result.map((row: any) => ({
         type_id: row.type_id,
         type_name: row.type_name,
@@ -213,15 +219,18 @@ export default class BillService extends Service {
   async getEarliestItemDate({
     type_id = '',
     user_id = '',
+    book_id = 0,
   }: {
     type_id?: string;
     user_id?: string;
+    book_id?: number;
   }): Promise<any[] | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     try {
-      let sql = "SELECT DATE_FORMAT(MIN(date), '%Y-%m-%d') as EarliestDate FROM bill WHERE user_id = ?";
-      const params: (string | number)[] = [ user_id ];
+      let sql = "SELECT DATE_FORMAT(MIN(date), '%Y-%m-%d') as EarliestDate FROM bill WHERE user_id = ? AND book_id = ?";
+      const params: (string | number)[] = [ user_id, safeBookId ];
 
       if (type_id) {
         sql += ' AND type_id = ?';
@@ -239,15 +248,18 @@ export default class BillService extends Service {
   async getMonthList({
     type_id = '',
     user_id = '',
+    book_id = 0,
   }: {
     type_id?: string;
     user_id?: string;
+    book_id?: number;
   }): Promise<string[] | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     try {
-      let sql = 'SELECT DISTINCT YEAR(date) as year, MONTH(date) as month FROM bill WHERE user_id = ?';
-      const params: (string | number)[] = [ user_id ];
+      let sql = 'SELECT DISTINCT YEAR(date) as year, MONTH(date) as month FROM bill WHERE user_id = ? AND book_id = ?';
+      const params: (string | number)[] = [ user_id, safeBookId ];
 
       if (type_id) {
         sql += ' AND type_id = ?';
@@ -268,6 +280,7 @@ export default class BillService extends Service {
   async add(params: Bill): Promise<Bill | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(params.book_id) || 0;
     try {
       await app.mysql.query('SET NAMES utf8mb4');
       // 普通账单幂等：client_local_id 非空时先查重，命中直接返回已存在账单（不新增）
@@ -276,7 +289,7 @@ export default class BillService extends Service {
         if (existing) return normalizeBillRow(existing);
       }
       // 仅非空时才写入 client_local_id，空/undefined 时保持历史行为
-      const insertParams: Bill = { ...params };
+      const insertParams: Bill = { ...params, book_id: safeBookId };
       if (!insertParams.client_local_id) {
         delete insertParams.client_local_id;
       }
@@ -294,7 +307,7 @@ export default class BillService extends Service {
       }
       // 周期账单唯一键冲突（并发重复提交）：返回已存在的账单，实现幂等
       if (error.code === 'ER_DUP_ENTRY' && params.recurring_cfg_id && params.recurring_due_date) {
-        const existing = await this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date);
+        const existing = await this.findRecurring(params.user_id, params.recurring_cfg_id, params.recurring_due_date, safeBookId);
         return normalizeBillRow(existing);
       }
       this.logger.error('Service - Bill - add - Error:', error.message);
@@ -320,17 +333,23 @@ export default class BillService extends Service {
     }
   }
 
-  // 按 (用户, 周期配置 id, 账期) 查重，用于周期账单幂等生成
-  async findRecurring(user_id: string | number, recurring_cfg_id: string, recurring_due_date: string): Promise<Bill | null> {
+  // 按 (用户, 账本, 周期配置 id, 账期) 查重，用于周期账单幂等生成
+  async findRecurring(
+    user_id: string | number,
+    recurring_cfg_id: string,
+    recurring_due_date: string,
+    book_id = 0
+  ): Promise<Bill | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     try {
       const sql = `
         SELECT * FROM bill
-        WHERE user_id = ? AND recurring_cfg_id = ? AND recurring_due_date = ?
+        WHERE user_id = ? AND book_id = ? AND recurring_cfg_id = ? AND recurring_due_date = ?
         LIMIT 1
       `;
-      const result = await app.mysql.query(sql, [ user_id, recurring_cfg_id, recurring_due_date ]);
+      const result = await app.mysql.query(sql, [ user_id, safeBookId, recurring_cfg_id, recurring_due_date ]);
       return result && result.length > 0 ? normalizeBillRow(result[0] as Bill) : null;
     } catch (error: any) {
       this.logger.error('Service - Bill - findRecurring - Error:', error.message);
@@ -419,11 +438,13 @@ export default class BillService extends Service {
 
   async queyBillByMonthly({
     user_id,
+    book_id = 0,
     startMonth,
     endMonth,
   }: MonthlyQueryParams): Promise<any[] | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const safeBookId = Number(book_id) || 0;
     try {
       const startStr = startMonth.length === 10 ? `${startMonth} 00:00:00` : startMonth;
       const endStr = endMonth.length === 10 ? `${endMonth} 23:59:59` : endMonth;
@@ -435,12 +456,13 @@ export default class BillService extends Service {
         FROM bill
         WHERE
           user_id = ?
+          AND book_id = ?
           AND pay_type = 1
           AND date BETWEEN ? AND ?
         GROUP BY month
         ORDER BY month
       `;
-      const result = await app.mysql.query(sql, [ user_id, startStr, endStr ]);
+      const result = await app.mysql.query(sql, [ user_id, safeBookId, startStr, endStr ]);
       return result.map((row: any) => ({
         ...row,
         total_expense: normalizeAmount(row.total_expense),
@@ -448,6 +470,22 @@ export default class BillService extends Service {
     } catch (error: any) {
       this.logger.error('Service - Bill - queyBillByMonthly - Error:', error.message);
       return null;
+    }
+  }
+
+  // 账单移动账本（不支持修改 user_id/id）
+  async moveBook(id: number, user_id: number, book_id: number): Promise<Bill | null> {
+    if (!this.checkDatabase()) return null;
+    const { app } = this;
+    const safeBookId = Number(book_id) || 0;
+    try {
+      const result = await app.mysql.update('bill', { book_id: safeBookId }, { where: { id, user_id } });
+      if (result.affectedRows === 0) return null;
+      const bill = await app.mysql.get('bill', { id, user_id });
+      return normalizeBillRow(bill as Bill | null);
+    } catch (error: any) {
+      this.logger.error('Service - Bill - moveBook - Error:', error.message);
+      throw error;
     }
   }
 }

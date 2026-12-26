@@ -23,7 +23,7 @@ describe('test/app/service/budget.test.ts', () => {
           return budgetRows;
         }
         if (sql.includes('SUM(amount)')) {
-          const [ userId, startStr, endStr ] = params;
+          const [ userId, , startStr, endStr ] = params; // issue #33 新增 book_id 参数
           const matched = bills.filter(row =>
             Number(row.user_id) === Number(userId)
             && Number(row.pay_type) === 1
@@ -54,8 +54,8 @@ describe('test/app/service/budget.test.ts', () => {
       assert.strictEqual(captured.length, 2);
       assert(captured[0].sql.includes('date >= ? AND date < ?'));
       assert(!captured[0].sql.includes("DATE_FORMAT(date, '%Y-%m') = ?"));
-      assert.deepStrictEqual(captured[0].params, [ 1, '2026-12-01 00:00:00', '2027-01-01 00:00:00' ]);
-      assert.deepStrictEqual(captured[1].params, [ 1, '2026-12-01 00:00:00', '2027-01-01 00:00:00' ]);
+      assert.deepStrictEqual(captured[0].params, [ 1, 0, '2026-12-01 00:00:00', '2027-01-01 00:00:00' ]); // issue #33 新增 book_id 参数
+      assert.deepStrictEqual(captured[1].params, [ 1, 0, '2026-12-01 00:00:00', '2027-01-01 00:00:00' ]); // issue #33 新增 book_id 参数
     });
   });
 
@@ -134,11 +134,11 @@ describe('test/app/service/budget.test.ts', () => {
           }
           if (sql.includes('FROM budget_monthly')) {
             if (sql.includes('BETWEEN')) {
-              const [ , startMonth, endMonth ] = params;
+              const [ , , startMonth, endMonth ] = params; // issue #33 新增 book_id 参数
               return monthlyRows.filter(row => row.month >= startMonth && row.month <= endMonth);
             }
             if (sql.includes('AND m.scope = ?')) {
-              const [ , month, scope, categoryId ] = params;
+              const [ , , month, scope, categoryId ] = params; // issue #33 新增 book_id 参数
               return monthlyRows.filter(row =>
                 row.month === month
                 && row.scope === scope
@@ -146,7 +146,7 @@ describe('test/app/service/budget.test.ts', () => {
               );
             }
             if (sql.includes('AND m.month = ?')) {
-              const [ , month ] = params;
+              const [ , , month ] = params; // issue #33 新增 book_id 参数
               return monthlyRows.filter(row => row.month === month);
             }
             return monthlyRows;
@@ -159,7 +159,7 @@ describe('test/app/service/budget.test.ts', () => {
             return historyExpense;
           }
           if (sql.includes('SUM(amount)')) {
-            const [ userId, startStr, endStr ] = params;
+            const [ userId, , startStr, endStr ] = params; // issue #33 新增 book_id 参数
             const matched = bills.filter(row =>
               Number(row.user_id) === Number(userId)
               && Number(row.pay_type) === 1
@@ -247,8 +247,8 @@ describe('test/app/service/budget.test.ts', () => {
         const insert = captured[0];
         assert(insert.sql.includes('INSERT INTO budget_monthly'));
         assert(insert.sql.includes('ON DUPLICATE KEY UPDATE'));
-        assert.deepStrictEqual(insert.params.slice(0, 5), [ 1, '2026-08', 'category', 3, '88.50' ]);
-        assert.strictEqual(typeof insert.params[5], 'number');
+        assert.deepStrictEqual(insert.params.slice(0, 6), [ 1, 0, '2026-08', 'category', 3, '88.50' ]); // issue #33 新增 book_id 参数
+        assert.strictEqual(typeof insert.params[6], 'number');
         assert.strictEqual(result.scope, 'category');
         assert.strictEqual(result.month, '2026-08');
         assert.strictEqual(result.categoryId, 3);
@@ -274,7 +274,7 @@ describe('test/app/service/budget.test.ts', () => {
         });
         const result = await ctx.service.budget.getCarryForward(1, '2026-03', 'UTC');
         assert.strictEqual(result, 850);
-        assert(captured.some(q => q.sql.includes('FROM budget_monthly') && q.params[1] === '2026-02'));
+        assert(captured.some(q => q.sql.includes('FROM budget_monthly') && q.params[2] === '2026-02')); // issue #33 新增 book_id 参数
       });
 
       it('should clamp negative carry forward to 0 when overspent', async () => {
@@ -379,12 +379,226 @@ describe('test/app/service/budget.test.ts', () => {
 
         const billQueries = captured.filter(q => q.sql.includes('FROM bill'));
         assert.strictEqual(billQueries.length, 1);
-        assert.deepStrictEqual(billQueries[0].params, [ 1, '2026-01-01 00:00:00', '2026-04-01 00:00:00' ]);
+        assert.deepStrictEqual(billQueries[0].params, [ 1, 0, '2026-01-01 00:00:00', '2026-04-01 00:00:00' ]); // issue #33 新增 book_id 参数
         const snapshotQueries = captured.filter(q => q.sql.includes('BETWEEN'));
         assert.strictEqual(snapshotQueries.length, 1);
         const budgetListQueries = captured.filter(q => q.sql.includes('FROM budget b'));
         assert.strictEqual(budgetListQueries.length, 1);
       });
+    });
+  });
+
+  describe('issue #33 多账本 book_id', () => {
+    it('list() 缺省 book_id=0 且 SQL 含 b.book_id 条件与字段', async () => {
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          return [];
+        },
+      });
+
+      const result = await ctx.service.budget.list(1);
+      assert(result);
+      assert(captured[0].sql.includes('b.book_id = ?'));
+      assert(captured[0].sql.includes('b.book_id'));
+      assert.deepStrictEqual(captured[0].params, [ 1, 0 ]);
+
+      const explicit = await ctx.service.budget.list(1, 5);
+      assert(explicit);
+      assert.deepStrictEqual(captured[1].params, [ 1, 5 ]);
+    });
+
+    it('save() INSERT 列含 book_id 且回查带 book_id（缺省 0 / 显式 5）', async () => {
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          if (sql.includes('INSERT INTO budget')) return { affectedRows: 1 };
+          return [{ id: 1, scope: 'total', category_id: 0, amount: '100.00', updated_at: 1 }];
+        },
+      });
+
+      const result = await ctx.service.budget.save({
+        user_id: 1,
+        scope: 'total',
+        category_id: 0,
+        amount: 100,
+      });
+      assert(result);
+      assert(captured[0].sql.includes('INSERT INTO budget (user_id, book_id,'));
+      assert.strictEqual(captured[0].params[1], 0);
+      assert(captured[1].sql.includes('b.book_id = ?'));
+      assert(captured[1].params.includes(0));
+
+      captured.length = 0;
+      await ctx.service.budget.save({
+        user_id: 1,
+        book_id: 5,
+        scope: 'category',
+        category_id: 3,
+        amount: 50,
+      });
+      assert.strictEqual(captured[0].params[1], 5);
+      assert(captured[1].params.includes(5));
+    });
+
+    it('delete() WHERE 含 book_id（缺省 0 / 显式 5）', async () => {
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          return { affectedRows: 1 };
+        },
+      });
+
+      await ctx.service.budget.delete({ user_id: 1, scope: 'total', category_id: 0 });
+      assert(captured[0].sql.includes('DELETE FROM budget'));
+      assert(captured[0].sql.includes('book_id = ?'));
+      assert.deepStrictEqual(captured[0].params, [ 1, 0, 'total', 0 ]);
+
+      await ctx.service.budget.delete({ user_id: 1, book_id: 5, scope: 'total', category_id: 0 });
+      assert.deepStrictEqual(captured[1].params, [ 1, 5, 'total', 0 ]);
+    });
+
+    it('getMonthlyConfig() 快照查询与回退 list 均带 book_id', async () => {
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          return [];
+        },
+      });
+
+      const result = await ctx.service.budget.getMonthlyConfig(1, '2026-08', 5);
+      assert(result);
+      assert.strictEqual(result.source, 'config');
+      assert(captured[0].sql.includes('m.book_id = ?'));
+      assert.deepStrictEqual(captured[0].params, [ 1, 5, '2026-08' ]);
+      assert(captured[1].sql.includes('b.book_id = ?'));
+      assert.deepStrictEqual(captured[1].params, [ 1, 5 ]);
+    });
+
+    it('saveMonthly() / deleteMonthly() SQL 含 book_id（缺省 0 / 显式 5）', async () => {
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          if (sql.includes('INSERT INTO budget_monthly')) return { affectedRows: 1 };
+          if (sql.includes('FROM budget_monthly')) {
+            return [{ id: 1, month: '2026-08', scope: 'total', category_id: 0, amount: '100.00', carried_in: '0.00', updated_at: 1 }];
+          }
+          return { affectedRows: 1 };
+        },
+      });
+
+      await ctx.service.budget.saveMonthly({
+        user_id: 1,
+        month: '2026-08',
+        scope: 'total',
+        category_id: 0,
+        amount: 100,
+      });
+      assert(captured[0].sql.includes('INSERT INTO budget_monthly (user_id, book_id,'));
+      assert.strictEqual(captured[0].params[1], 0);
+      assert(captured[1].sql.includes('m.book_id = ?'));
+      assert(captured[1].params.includes(0));
+
+      captured.length = 0;
+      await ctx.service.budget.saveMonthly({
+        user_id: 1,
+        book_id: 5,
+        month: '2026-08',
+        scope: 'total',
+        category_id: 0,
+        amount: 100,
+      });
+      assert.strictEqual(captured[0].params[1], 5);
+      assert(captured[1].params.includes(5));
+
+      captured.length = 0;
+      await ctx.service.budget.deleteMonthly({
+        user_id: 1,
+        month: '2026-08',
+        scope: 'total',
+        category_id: 0,
+      });
+      assert(captured[0].sql.includes('DELETE FROM budget_monthly'));
+      assert(captured[0].sql.includes('book_id = ?'));
+      assert.deepStrictEqual(captured[0].params, [ 1, 0, '2026-08', 'total', 0 ]);
+
+      await ctx.service.budget.deleteMonthly({
+        user_id: 1,
+        book_id: 5,
+        month: '2026-08',
+        scope: 'total',
+        category_id: 0,
+      });
+      assert.deepStrictEqual(captured[1].params, [ 1, 5, '2026-08', 'total', 0 ]);
+    });
+
+    it('history() 支出与快照查询均带 book_id，回退 list 透传', async () => {
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          if (sql.includes('DATE_FORMAT')) return [{ month: '2026-08', total: '100.00' }];
+          return [];
+        },
+      });
+
+      const result = await ctx.service.budget.history(1, '2026-08', '2026-08', 'UTC', 5);
+      assert(result);
+      const expense = captured.find(q => q.sql.includes('FROM bill'));
+      assert(expense);
+      assert(expense.sql.includes('book_id = ?'));
+      assert.deepStrictEqual(expense.params, [ 1, 5, '2026-08-01 00:00:00', '2026-09-01 00:00:00' ]);
+      const snapshot = captured.find(q => q.sql.includes('FROM budget_monthly'));
+      assert(snapshot);
+      assert(snapshot.sql.includes('book_id = ?'));
+      assert.deepStrictEqual(snapshot.params, [ 1, 5, '2026-08', '2026-08' ]);
+      const fallback = captured.find(q => q.sql.includes('FROM budget b'));
+      assert(fallback);
+      assert.deepStrictEqual(fallback.params, [ 1, 5 ]);
+    });
+
+    it('getMonthExpense() / progress() / monthlyProgress() / getCarryForward() 透传 book_id', async () => {
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          if (sql.includes('FROM budget b')) return [];
+          if (sql.includes('FROM budget_monthly')) {
+            return [
+              { id: 1, month: '2026-07', scope: 'total', category_id: 0, amount: '1000.00', carried_in: '0.00', updated_at: 1 },
+              { id: 2, month: '2026-08', scope: 'total', category_id: 0, amount: '1000.00', carried_in: '0.00', updated_at: 1 },
+            ];
+          }
+          if (sql.includes('SUM(amount)')) {
+            if (sql.includes('GROUP BY type_id')) return [];
+            return [{ total: 100 }];
+          }
+          return [];
+        },
+      });
+
+      await ctx.service.budget.getMonthExpense(1, '2026-08', 'UTC', 5);
+      assert(captured.some(q => q.sql.includes('FROM bill') && q.params.includes(5)));
+
+      captured.length = 0;
+      await ctx.service.budget.progress(1, '2026-08', 'UTC', 5);
+      assert(captured.some(q => q.sql.includes('FROM budget b') && q.params.includes(5)));
+      assert(captured.filter(q => q.sql.includes('FROM bill')).every(q => q.params.includes(5)));
+
+      captured.length = 0;
+      await ctx.service.budget.monthlyProgress(1, '2026-08', 'UTC', 5);
+      assert(captured.some(q => q.sql.includes('FROM budget_monthly') && q.params.includes(5)));
+      assert(captured.filter(q => q.sql.includes('FROM bill')).every(q => q.params.includes(5)));
+
+      captured.length = 0;
+      await ctx.service.budget.getCarryForward(1, '2026-08', 'UTC', 5);
+      assert(captured.some(q => q.sql.includes('FROM budget_monthly') && q.params.includes(5)));
+      assert(captured.filter(q => q.sql.includes('FROM bill')).every(q => q.params.includes(5)));
     });
   });
 });

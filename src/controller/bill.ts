@@ -17,6 +17,11 @@ const formatBillOutput = (bill: any): any => {
   } : bill;
 };
 
+const parseBookId = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? n : 0;
+};
+
 export default class BillController extends Controller {
   /**
    * @swagger
@@ -58,6 +63,12 @@ export default class BillController extends Controller {
    *         schema:
    *           type: string
    *         description: 排序字段
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取账单列表
@@ -93,8 +104,10 @@ export default class BillController extends Controller {
         } as ApiResponse;
         return;
       }
+      const bookIdParam = (ctx.query as any).book_id;
       const result = await ctx.service.bill.list({
         id: user_id,
+        book_id: parseBookId(bookIdParam),
         start,
         end,
         type_id,
@@ -169,6 +182,12 @@ export default class BillController extends Controller {
    *         schema:
    *           type: string
    *         description: 类型ID
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取最早日期
@@ -192,10 +211,15 @@ export default class BillController extends Controller {
     const {
       type_id = '',
     } = ctx.query as { type_id?: string };
+    const bookIdParam = (ctx.query as any).book_id;
     try {
       const user_id = ctx.state.user.userid;
 
-      const earliestList = await ctx.service.bill.getEarliestItemDate({ user_id: String(user_id), type_id });
+      const earliestList = await ctx.service.bill.getEarliestItemDate({
+        user_id: String(user_id),
+        type_id,
+        book_id: parseBookId(bookIdParam),
+      });
 
       ctx.body = {
         code: 200,
@@ -226,6 +250,12 @@ export default class BillController extends Controller {
    *         schema:
    *           type: string
    *         description: 类型ID
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取月份列表
@@ -250,10 +280,15 @@ export default class BillController extends Controller {
     const {
       type_id = '',
     } = ctx.query as { type_id?: string };
+    const bookIdParam = (ctx.query as any).book_id;
     try {
       const user_id = ctx.state.user.userid;
 
-      const monthList = await ctx.service.bill.getMonthList({ user_id: String(user_id), type_id });
+      const monthList = await ctx.service.bill.getMonthList({
+        user_id: String(user_id),
+        type_id,
+        book_id: parseBookId(bookIdParam),
+      });
 
       ctx.body = {
         code: 200,
@@ -313,6 +348,10 @@ export default class BillController extends Controller {
    *               remark:
    *                 type: string
    *                 description: 备注
+   *               book_id:
+   *                 type: integer
+   *                 default: 0
+   *                 description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 添加成功
@@ -323,7 +362,7 @@ export default class BillController extends Controller {
    */
   async add(): Promise<void> {
     const { ctx } = this;
-    const { amount, type_id, type_name, pay_type, remark = '', date, client_local_id = '', timezone: bodyTimezone = '' } = ctx.request.body as {
+    const { amount, type_id, type_name, pay_type, remark = '', date, client_local_id = '', timezone: bodyTimezone = '', book_id: bodyBookId } = ctx.request.body as {
 			amount: number;
 			type_id: number;
 			type_name: string;
@@ -332,6 +371,7 @@ export default class BillController extends Controller {
 			date: string | number;
 			client_local_id?: string;
 			timezone?: string;
+			book_id?: number | string;
 		};
     const timezoneStr = String(bodyTimezone || ctx.query.timezone || '');
 
@@ -355,12 +395,22 @@ export default class BillController extends Controller {
         return;
       }
 
+      const bookId = parseBookId(bodyBookId);
+      if (bookId !== 0 && !(await ctx.service.books.assertOwned(user_id, bookId))) {
+        ctx.body = {
+          code: 400,
+          msg: '账本不存在',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
       // 解析周期账单结构化标记，解析失败按普通账单处理（兼容历史数据与手动记账）
       const recurringMatch = remark ? remark.match(RECURRING_REMARK_RE) : null;
       if (recurringMatch) {
         const [ , cfgId, dueDate ] = recurringMatch;
-        // 命中 (用户, cfg id, due 账期) 唯一键：不新增，返回已存在账单，客户端静默去重
-        const existing = await ctx.service.bill.findRecurring(user_id, cfgId, dueDate);
+        // 命中 (用户, 账本, cfg id, due 账期) 唯一键：不新增，返回已存在账单，客户端静默去重
+        const existing = await ctx.service.bill.findRecurring(user_id, cfgId, dueDate, bookId);
         if (existing) {
           ctx.body = {
             code: 200,
@@ -394,6 +444,7 @@ export default class BillController extends Controller {
         pay_type,
         remark,
         user_id,
+        book_id: bookId,
         recurring_cfg_id: recurringMatch ? recurringMatch[1] : null,
         recurring_due_date: recurringMatch ? recurringMatch[2] : null,
         client_local_id: client_local_id || undefined,
@@ -459,6 +510,10 @@ export default class BillController extends Controller {
    *                   type: string
    *                 remark:
    *                   type: string
+   *                 book_id:
+   *                   type: integer
+   *                   default: 0
+   *                   description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 批量添加成功
@@ -488,6 +543,29 @@ export default class BillController extends Controller {
 
       const bodyTimezone = !Array.isArray(list) && list && typeof list.timezone === 'string' ? list.timezone : '';
       const queryTimezone = String(ctx.query.timezone || '');
+      const bodyBookId = !Array.isArray(list) && list && typeof list === 'object'
+        ? parseBookId((list as any).book_id)
+        : 0;
+      const resolveBookId = (item: any): number =>
+        parseBookId(item.book_id !== undefined ? item.book_id : bodyBookId);
+
+      // 写路径归属校验：相同 bookId 只查一次
+      const checkedBookIds = new Set<number>();
+      for (const item of bills) {
+        const itemBookId = resolveBookId(item);
+        if (itemBookId !== 0 && !checkedBookIds.has(itemBookId)) {
+          checkedBookIds.add(itemBookId);
+          if (!(await ctx.service.books.assertOwned(user_id, itemBookId))) {
+            ctx.body = {
+              code: 400,
+              msg: '账本不存在',
+              data: null,
+            } as ApiResponse;
+            return;
+          }
+        }
+      }
+
       const params = bills.map((item: any) => {
         const { amount, type_id, type_name, pay_type, remark = '', date } = item;
         const timezoneStr = String(item.timezone || bodyTimezone || queryTimezone || '');
@@ -503,6 +581,7 @@ export default class BillController extends Controller {
           pay_type,
           remark,
           user_id,
+          book_id: resolveBookId(item),
         } as Bill;
       });
 
@@ -820,6 +899,12 @@ export default class BillController extends Controller {
    *           type: string
    *         required: true
    *         description: 结束日期
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取统计数据
@@ -849,6 +934,7 @@ export default class BillController extends Controller {
   async data(): Promise<void> {
     const { ctx } = this;
     const { start = '', end = '' } = ctx.query as { start?: string; end?: string };
+    const bookId = parseBookId((ctx.query as any).book_id);
 
     const user_id = ctx.state.user.userid;
 
@@ -873,12 +959,14 @@ export default class BillController extends Controller {
       const [ result, breakdown ] = await Promise.all([
         ctx.service.bill.list({
           id: user_id,
+          book_id: bookId,
           start,
           end,
           isAll: true,
         }),
         ctx.service.bill.typeBreakdown({
           id: user_id,
+          book_id: bookId,
           start,
           end,
         }),
@@ -947,6 +1035,12 @@ export default class BillController extends Controller {
    *           type: string
    *         required: true
    *         description: 结束月份 (YYYY-MM)
+   *       - in: query
+   *         name: book_id
+   *         schema:
+   *           type: integer
+   *           default: 0
+   *         description: 账本ID，0=默认账本
    *     responses:
    *       200:
    *         description: 成功获取账单数据
@@ -969,6 +1063,7 @@ export default class BillController extends Controller {
   async queyBillByMonthly(): Promise<void> {
     const { ctx } = this;
     const { startMonth = '', endMonth = '' } = ctx.query as { startMonth?: string; endMonth?: string };
+    const bookId = parseBookId((ctx.query as any).book_id);
 
     try {
       const user_id = ctx.state.user.userid;
@@ -995,6 +1090,7 @@ export default class BillController extends Controller {
       }
       const result = await ctx.service.bill.queyBillByMonthly({
         user_id,
+        book_id: bookId,
         startMonth: startMonthFormat,
         endMonth: endMonthFormat,
       });
@@ -1119,6 +1215,8 @@ export default class BillController extends Controller {
           pay_type: item['类型'] === '支出' ? 1 : 2,
           remark: item['备注'],
           user_id,
+          // 导入固定落默认账本
+          book_id: 0,
         });
       });
 
@@ -1158,6 +1256,99 @@ export default class BillController extends Controller {
       } as ApiResponse;
     } finally {
       ctx.cleanupRequestFiles();
+    }
+  }
+
+  /**
+   * @swagger
+   * /api/bill/moveBook:
+   *   post:
+   *     summary: 移动账单到指定账本
+   *     tags: [Bill]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - id
+   *               - book_id
+   *             properties:
+   *               id:
+   *                 type: integer
+   *                 description: 账单ID
+   *               book_id:
+   *                 type: integer
+   *                 default: 0
+   *                 description: 目标账本ID，0=默认账本
+   *     responses:
+   *       200:
+   *         description: 移动成功
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ApiResponse'
+   */
+  async moveBook(): Promise<void> {
+    const { ctx } = this;
+    const { id, book_id: bookIdParam } = ctx.request.body as {
+      id?: number | string;
+      book_id?: number | string;
+    };
+
+    if (!id) {
+      ctx.body = {
+        code: 400,
+        msg: '参数错误',
+        data: null,
+      } as ApiResponse;
+      return;
+    }
+
+    try {
+      const user_id = ctx.state.user.userid;
+      if (!user_id && user_id !== 0) {
+        ctx.body = {
+          code: 500,
+          msg: '用户id不能为空',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const bookId = parseBookId(bookIdParam);
+      if (bookId !== 0 && !(await ctx.service.books.assertOwned(user_id, bookId))) {
+        ctx.body = {
+          code: 400,
+          msg: '账本不存在',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      const result = await ctx.service.bill.moveBook(parseInt(String(id)), user_id, bookId);
+      if (!result) {
+        ctx.body = {
+          code: 404,
+          msg: '记录不存在或无权修改',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+      ctx.body = {
+        code: 200,
+        msg: '请求成功',
+        data: formatBillOutput(result),
+      } as ApiResponse;
+    } catch (error) {
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
     }
   }
 }

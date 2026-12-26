@@ -33,8 +33,8 @@ describe('test/app/controller/budget.test.ts', () => {
       assert.strictEqual(res.body.data.month, '2026-08');
       assert.strictEqual(res.body.data.totalBudget.used, 30);
       assert.deepStrictEqual(capturedParams, [
-        [ 1, '2026-08-01 00:00:00', '2026-09-01 00:00:00' ],
-        [ 1, '2026-08-01 00:00:00', '2026-09-01 00:00:00' ],
+        [ 1, 0, '2026-08-01 00:00:00', '2026-09-01 00:00:00' ], // issue #33 新增 book_id 参数
+        [ 1, 0, '2026-08-01 00:00:00', '2026-09-01 00:00:00' ], // issue #33 新增 book_id 参数
       ]);
     });
 
@@ -272,6 +272,134 @@ describe('test/app/controller/budget.test.ts', () => {
         assert.strictEqual(res.body.data.months[0].available, 700);
         assert.strictEqual(res.body.data.months[0].achievementRatio, 0.3);
       });
+    });
+  });
+
+  describe('issue #33 多账本 book_id', () => {
+    const createToken = (userid = 1) => {
+      return app.jwt.sign({ userid }, app.config.jwt.secret, { expiresIn: '1h' });
+    };
+
+    it('list 透传 book_id query', async () => {
+      const token = createToken(1);
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          return [];
+        },
+      });
+
+      const res = await app.httpRequest()
+        .get('/api/budget/list')
+        .set('Authorization', token)
+        .query({ book_id: 5 });
+
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.body.code, 200);
+      // issue #33: jwtErr 的 user_session 撤销查询会先被 mock 捕获，按 SQL 特征定位预算查询
+      const q = captured.find(item => item.sql.includes('FROM budget b'));
+      assert(q);
+      assert(q.sql.includes('b.book_id = ?'));
+      assert.deepStrictEqual(q.params, [ 1, 5 ]);
+    });
+
+    it('progress 透传 book_id query', async () => {
+      const token = createToken(1);
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          if (sql.includes('FROM budget b')) return [];
+          if (sql.includes('SUM(amount)')) {
+            if (sql.includes('GROUP BY type_id')) return [];
+            return [{ total: 10 }];
+          }
+          return [];
+        },
+      });
+
+      const res = await app.httpRequest()
+        .get('/api/budget/progress')
+        .set('Authorization', token)
+        .query({ month: '2026-08', timezone: 'UTC', book_id: 5 });
+
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.body.code, 200);
+      assert(captured.some(q => q.sql.includes('FROM budget b') && q.params.includes(5)));
+      assert(captured.filter(q => q.sql.includes('SUM(amount)')).every(q => q.params.includes(5)));
+    });
+
+    it('monthly 透传 book_id query', async () => {
+      const token = createToken(1);
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          return [];
+        },
+      });
+
+      const res = await app.httpRequest()
+        .get('/api/budget/monthly')
+        .set('Authorization', token)
+        .query({ month: '2026-08', timezone: 'UTC', book_id: 5 });
+
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.body.code, 200);
+      // issue #33: 同上，按 SQL 特征定位月度快照查询（跳过 jwtErr 撤销查询）
+      const q = captured.find(item => item.sql.includes('FROM budget_monthly m'));
+      assert(q);
+      assert(q.sql.includes('m.book_id = ?'));
+      assert.deepStrictEqual(q.params, [ 1, 5, '2026-08' ]);
+    });
+
+    it('save body book_id 非 0 且 assertOwned 失败返回 400', async () => {
+      const token = createToken(1);
+      let insertCalled = 0;
+      mock(app, 'mysql', {
+        query: async (sql: string) => {
+          if (sql.includes('FROM books')) return [];
+          return [];
+        },
+        insert: async () => {
+          insertCalled++;
+          return { affectedRows: 1 };
+        },
+      });
+
+      const res = await app.httpRequest()
+        .post('/api/budget/save')
+        .set('Authorization', token)
+        .send({ scope: 'total', amount: 100, book_id: 9 });
+
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.body.code, 400);
+      assert.strictEqual(res.body.msg, '账本不存在');
+      assert.strictEqual(insertCalled, 0);
+    });
+
+    it('monthlySave body book_id 非 0 且 assertOwned 失败返回 400', async () => {
+      const token = createToken(1);
+      const captured: any[] = [];
+      mock(app, 'mysql', {
+        query: async (sql: string, params: any[]) => {
+          captured.push({ sql, params });
+          if (sql.includes('FROM books')) return [];
+          return [];
+        },
+      });
+
+      const res = await app.httpRequest()
+        .post('/api/budget/monthly/save')
+        .set('Authorization', token)
+        .send({ month: '2026-08', scope: 'total', amount: 100, book_id: 9 });
+
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.body.code, 400);
+      assert.strictEqual(res.body.msg, '账本不存在');
+      assert(captured.some(q => q.sql.includes('FROM books') && q.params[0] === 9));
+      assert(!captured.some(q => q.sql.includes('INSERT INTO budget_monthly')));
     });
   });
 });

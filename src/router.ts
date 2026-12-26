@@ -43,9 +43,12 @@ export default (app: Application): void => {
   router.get('/api/bill/getEarliestItemDate', _jwt, controller.bill.getEarliestItemDate); // 查询类型最早日期
   router.get('/api/bill/getMonthList', _jwt, controller.bill.getMonthList); // 查询月份列表
   router.get('/api/bill/queyBillByMonthly', _jwt, controller.bill.queyBillByMonthly);
+  router.post('/api/bill/moveBook', _jwt, controller.bill.moveBook); // 账单移动账本
 
   router.get('/api/books/list', _jwt, controller.books.list); // 获取账本列表
   router.post('/api/books/add', _jwt, controller.books.add); // 添加账本
+  router.post('/api/books/update', _jwt, controller.books.update); // 账本改名
+  router.post('/api/books/delete', _jwt, controller.books.delete); // 删除账本（账单迁回默认账本）
 
   // 习惯激励
   router.post('/api/habit/checkIn', _jwt, controller.habit.checkIn); // 记账打卡
