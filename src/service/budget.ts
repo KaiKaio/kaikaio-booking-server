@@ -51,6 +51,7 @@ export default class BudgetService extends Service {
         FROM budget b
         LEFT JOIN type t ON t.id = b.category_id AND t.is_delete = 0
         WHERE b.user_id = ? AND b.book_id = ?
+          AND (b.scope = 'total' OR t.name IS NOT NULL)
         ORDER BY b.category_id ASC
       `;
       const rows: BudgetRow[] = await app.mysql.query(sql, [ user_id, safeBookId ]);
@@ -249,7 +250,7 @@ export default class BudgetService extends Service {
     return { month, totalBudget, categoryBudgets };
   }
 
-  // 查询指定月份预算配置：优先月度快照，无快照行时回退默认配置（source 标明来源）
+  // 月度快照只覆盖对应的总预算或分类，未设置的项沿用当前账本的默认配置
   async getMonthlyConfig(user_id: string | number, month: string, book_id: number = 0): Promise<any | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
@@ -266,14 +267,15 @@ export default class BudgetService extends Service {
         `,
         [ user_id, safeBookId, month ]
       );
+      const defaults = await this.list(user_id, safeBookId);
+      if (!defaults) return null;
       if (!rows || rows.length === 0) {
-        const fallback = await this.list(user_id, book_id);
-        if (!fallback) return null;
-        return { ...fallback, source: 'config' };
+        return { ...defaults, source: 'config' };
       }
 
-      let totalBudget: any = null;
-      const categoryBudgets: any[] = [];
+      let totalBudget = defaults.totalBudget;
+      const byCategory = new Map<number, any>();
+      defaults.categoryBudgets.forEach(item => byCategory.set(item.categoryId, item));
       rows.forEach(row => {
         if (row.scope === 'total') {
           totalBudget = {
@@ -282,7 +284,7 @@ export default class BudgetService extends Service {
             updatedAt: Number(row.updated_at),
           };
         } else {
-          categoryBudgets.push({
+          byCategory.set(row.category_id, {
             id: row.id,
             categoryId: row.category_id,
             categoryName: row.category_name || '',
@@ -292,6 +294,7 @@ export default class BudgetService extends Service {
           });
         }
       });
+      const categoryBudgets = Array.from(byCategory.values()).sort((a, b) => a.categoryId - b.categoryId);
       return { totalBudget, categoryBudgets, source: 'snapshot' };
     } catch (error: any) {
       this.logger.error('Service - Budget - getMonthlyConfig - Error:', error.message);
@@ -498,17 +501,15 @@ export default class BudgetService extends Service {
       const snapshotRows: any[] = await app.mysql.query(snapshotSql, [ user_id, safeBookId, startMonth, endMonth ]);
       const snapshotByMonth: Record<string, { amount: number; carriedIn: number }> = {};
       (snapshotRows || []).forEach(row => {
-        const monthKey = String(row.month);
-        if (!snapshotByMonth[monthKey]) {
-          snapshotByMonth[monthKey] = { amount: 0, carriedIn: 0 };
-        }
-        if (row.scope === 'total') {
-          snapshotByMonth[monthKey].amount = Number(row.amount) || 0;
-          snapshotByMonth[monthKey].carriedIn = Number(row.carried_in) || 0;
-        }
+        // 历史达成率只统计总预算，分类快照不能替代该月的默认总额。
+        if (row.scope !== 'total') return;
+        snapshotByMonth[row.month] = {
+          amount: Number(row.amount) || 0,
+          carriedIn: Number(row.carried_in) || 0,
+        };
       });
 
-      // 历史无快照月份取当前默认配置（可接受的近似口径），仅在有缺失时查一次 list()
+      // 缺少总预算快照的月份取当前默认配置，整个区间只查一次 list()
       let defaultAmount = 0;
       const hasConfigMonth = months.some(month => !snapshotByMonth[month]);
       if (hasConfigMonth) {

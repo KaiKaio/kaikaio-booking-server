@@ -213,6 +213,46 @@ describe('test/app/service/budget.test.ts', () => {
         assert.strictEqual(result.categoryBudgets[0].categoryName, '餐饮');
       });
 
+      it('should keep the default total and other categories when adding a monthly category', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({
+          budgetRows,
+          monthlyRows: [
+            { id: 10, month: '2026-08', scope: 'category', category_id: 2, amount: '80.00', carried_in: 0, updated_at: 21, category_name: '交通' },
+          ],
+          captured,
+        });
+        const result = await ctx.service.budget.getMonthlyConfig(1, '2026-08', 5);
+        assert.strictEqual(result.source, 'snapshot');
+        assert.deepStrictEqual(result.totalBudget, { amount: 500, updatedAt: 11 });
+        assert.deepStrictEqual(result.categoryBudgets, [
+          { id: 10, categoryId: 2, categoryName: '交通', amount: 80, carriedIn: 0, updatedAt: 21 },
+          { id: 2, categoryId: 3, categoryName: '餐饮', amount: 120, updatedAt: 12 },
+        ]);
+        assert.deepStrictEqual(captured.map(q => q.params), [[ 1, 5, '2026-08' ], [ 1, 5 ]]);
+      });
+
+      it('should replace only the matching category without duplicating it', async () => {
+        mockMonthlyDb({
+          budgetRows: [ ...budgetRows, { id: 3, scope: 'category', category_id: 5, amount: '60.00', updated_at: 13, category_name: '交通' } ],
+          monthlyRows: [
+            { id: 11, month: '2026-08', scope: 'category', category_id: 3, amount: '200.00', carried_in: 0, updated_at: 22, category_name: '餐饮' },
+          ],
+        });
+        const result = await ctx.service.budget.getMonthlyConfig(1, '2026-08');
+        assert.deepStrictEqual(result.categoryBudgets.map((item: any) => [ item.categoryId, item.id, item.amount ]), [
+          [ 3, 11, 200 ], [ 5, 3, 60 ],
+        ]);
+      });
+
+      it('should not return a partial snapshot when reading defaults fails', async () => {
+        mockMonthlyDb({
+          monthlyRows: [ { id: 10, month: '2026-08', scope: 'total', category_id: 0, amount: '900.00', carried_in: 0, updated_at: 21 } ],
+          failBudgetList: true,
+        });
+        assert.strictEqual(await ctx.service.budget.getMonthlyConfig(1, '2026-08'), null);
+      });
+
       it('should filter deleted category snapshots in SQL while keeping total row', async () => {
         const captured: any[] = [];
         const totalRow = { id: 10, month: '2026-08', scope: 'total', category_id: 0, amount: '900.00', carried_in: '50.00', updated_at: 21 };
@@ -341,6 +381,28 @@ describe('test/app/service/budget.test.ts', () => {
     });
 
     describe('monthlyProgress()', () => {
+      it('should keep both default category budgets when only the monthly total changes', async () => {
+        mockMonthlyDb({
+          budgetRows: [
+            { id: 1, scope: 'total', category_id: 0, amount: '500.00', updated_at: 11 },
+            { id: 2, scope: 'category', category_id: 3, amount: '120.00', updated_at: 12, category_name: '餐饮' },
+            { id: 3, scope: 'category', category_id: 5, amount: '60.00', updated_at: 13, category_name: '交通' },
+          ],
+          monthlyRows: [
+            { id: 10, month: '2026-08', scope: 'total', category_id: 0, amount: '900.00', carried_in: '50.00', updated_at: 21 },
+          ],
+          bills: [ { user_id: 1, type_id: 3, pay_type: 1, amount: 30, date: '2026-08-05 12:00:00' } ],
+        });
+        const result = await ctx.service.budget.monthlyProgress(1, '2026-08');
+        assert.strictEqual(result.source, 'snapshot');
+        assert.strictEqual(result.totalBudget.amount, 900);
+        assert.strictEqual(result.totalBudget.available, 920);
+        assert.deepStrictEqual(result.categoryBudgets, [
+          { categoryId: 3, categoryName: '餐饮', amount: 120, used: 30, ratio: 0.25 },
+          { categoryId: 5, categoryName: '交通', amount: 60, used: 0, ratio: 0 },
+        ]);
+      });
+
       it('should compute available with carriedIn while ratio excludes carriedIn', async () => {
         mockMonthlyDb({
           monthlyRows: [
@@ -372,6 +434,29 @@ describe('test/app/service/budget.test.ts', () => {
         const result = await ctx.service.budget.history(1, '2025-01', '2026-02', 'UTC');
         assert.strictEqual(result, null);
         assert.strictEqual(captured.length, 0);
+      });
+
+      it('should use the default total in history for months with only category snapshots', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({
+          captured,
+          budgetRows: [ { id: 1, scope: 'total', category_id: 0, amount: '500.00', updated_at: 11 } ],
+          monthlyRows: [
+            { month: '2026-08', scope: 'category', category_id: 3, amount: '120.00', carried_in: 0 },
+            { month: '2026-09', scope: 'total', category_id: 0, amount: '700.00', carried_in: '50.00' },
+            { month: '2026-09', scope: 'category', category_id: 3, amount: '200.00', carried_in: 0 },
+          ],
+          historyExpense: [ { month: '2026-08', total: '100.00' } ],
+        });
+        const result = await ctx.service.budget.history(1, '2026-08', '2026-09', 'UTC', 5);
+        assert.deepStrictEqual(result.months[0], {
+          month: '2026-08', source: 'config', budgetAmount: 500, carriedIn: 0, expense: 100, available: 400, achievementRatio: 0.2,
+        });
+        assert.strictEqual(result.months[1].source, 'snapshot');
+        assert.strictEqual(result.months[1].available, 750);
+        const defaults = captured.filter(q => q.sql.includes('FROM budget b'));
+        assert.strictEqual(defaults.length, 1);
+        assert.deepStrictEqual(defaults[0].params, [ 1, 5 ]);
       });
 
       it('should aggregate monthly expenses once and fall back to default config for months without snapshot', async () => {
