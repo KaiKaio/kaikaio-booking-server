@@ -406,7 +406,7 @@ export default class BudgetController extends Controller {
    * /api/budget/monthly:
    *   get:
    *     summary: 月度预算配置（快照优先）
-   *     description: 返回指定月份预算配置，该月存在快照时返回快照，否则回退默认配置
+   *     description: 总预算和各分类预算分别以当月快照为准，未设置快照的项使用当前账本的默认配置
    *     tags: [Budget]
    *     security:
    *       - BearerAuth: []
