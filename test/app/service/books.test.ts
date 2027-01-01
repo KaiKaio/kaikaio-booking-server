@@ -204,7 +204,7 @@ describe('test/app/service/books.test.ts', () => {
         const result = await ctx.service.books.delete(5, 1);
 
         assert.deepStrictEqual(result, { movedBills: 3, deleted: 1 });
-        assert.strictEqual(calls.length, 7);
+        assert.strictEqual(calls.length, 8);
         assert(calls[0].sql.includes('SELECT id FROM books'));
         assert(calls[0].sql.includes('FOR UPDATE'));
         assert.deepStrictEqual(calls[0].params, [ 5, 1 ]);
@@ -221,8 +221,12 @@ describe('test/app/service/books.test.ts', () => {
         assert.deepStrictEqual(calls[4].params, [ 1, 5 ]);
         assert(calls[5].sql.includes('UPDATE budget_monthly'));
         assert.deepStrictEqual(calls[5].params, [ 1, 5 ]);
-        assert(calls[6].sql.includes('DELETE FROM books'));
-        assert.deepStrictEqual(calls[6].params, [ 5, 1 ]);
+        assert(calls[6].sql.includes('FROM config_sync'));
+        assert(calls[6].sql.includes("type = 'recurring_bill'"));
+        assert(calls[6].sql.includes('FOR UPDATE'));
+        assert.deepStrictEqual(calls[6].params, [ 1 ]);
+        assert(calls[7].sql.includes('DELETE FROM books'));
+        assert.deepStrictEqual(calls[7].params, [ 5, 1 ]);
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
       });
@@ -273,6 +277,83 @@ describe('test/app/service/books.test.ts', () => {
         assert.strictEqual(result, null);
         assert.strictEqual(committed, 0);
         assert.strictEqual(rolledBack, 1);
+      });
+
+      it('删除账本时迁回匹配的 recurring_bill 配置并分配新 rev 与递增 updated_at (issue #58)', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        let seq = 200;
+        let committed = 0;
+        let rolledBack = 0;
+        const futureUpdatedAt = Date.now() + 60000;
+        const fakeConn = {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('SELECT id FROM books')) return [{ id: 5 }];
+            if (sql.includes('UPDATE bill')) return { affectedRows: 1 };
+            if (sql.includes('FROM config_sync')) {
+              return [
+                {
+                  config_id: 'rec-camel',
+                  payload: JSON.stringify({ id: 'rec-camel', bookId: 5, amount: 100 }),
+                  updated_at: 1000,
+                },
+                {
+                  config_id: 'rec-snake',
+                  payload: JSON.stringify({ id: 'rec-snake', book_id: '5', amount: 200 }),
+                  updated_at: futureUpdatedAt,
+                },
+                {
+                  config_id: 'rec-other-book',
+                  payload: JSON.stringify({ id: 'rec-other-book', bookId: 9, amount: 300 }),
+                  updated_at: 1000,
+                },
+                {
+                  config_id: 'rec-bad-json',
+                  payload: '{invalid-json',
+                  updated_at: 1000,
+                },
+              ];
+            }
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) {
+                seq++;
+                return { affectedRows: 1 };
+              }
+              return [{ seq }];
+            }
+            if (sql.includes('UPDATE config_sync')) return { affectedRows: 1 };
+            if (sql.includes('DELETE FROM books')) return { affectedRows: 1 };
+            return { affectedRows: 0 };
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.books.delete(5, 1);
+
+        assert.deepStrictEqual(result, { movedBills: 1, deleted: 1 });
+        assert.strictEqual(committed, 1);
+        assert.strictEqual(rolledBack, 0);
+
+        const syncUpdates = calls.filter(c => c.sql.includes('UPDATE config_sync'));
+        assert.strictEqual(syncUpdates.length, 2);
+
+        const firstParams = syncUpdates[0].params!;
+        assert.deepStrictEqual(JSON.parse(firstParams[0]), { id: 'rec-camel', bookId: 0, amount: 100 });
+        assert(firstParams[1] > 1000);
+        assert.strictEqual(firstParams[2], 201);
+        assert.strictEqual(firstParams[3], 1);
+        assert.strictEqual(firstParams[4], 'rec-camel');
+
+        const secondParams = syncUpdates[1].params!;
+        assert.deepStrictEqual(JSON.parse(secondParams[0]), { id: 'rec-snake', book_id: 0, amount: 200 });
+        assert.strictEqual(secondParams[1], futureUpdatedAt + 1);
+        assert.strictEqual(secondParams[2], 202);
+        assert.strictEqual(secondParams[3], 1);
+        assert.strictEqual(secondParams[4], 'rec-snake');
       });
     });
   });
