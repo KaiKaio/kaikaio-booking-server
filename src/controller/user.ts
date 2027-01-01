@@ -463,10 +463,15 @@ export default class UserController extends Controller {
         password: newPassword,
       } as User);
 
+      // 改密成功后立即撤销该用户其他设备的会话，保留当前设备会话
+      const revoked = await ctx.service.session.revokeOthers(user_id, token);
+
       ctx.body = {
         code: 200,
-        msg: '请求成功',
-        data: null,
+        msg: '密码修改成功，其他设备已下线',
+        data: {
+          revoked,
+        },
       } as ApiResponse;
     } catch (error) {
       ctx.body = {
@@ -1132,4 +1137,3 @@ export default class UserController extends Controller {
     };
   }
 }
-

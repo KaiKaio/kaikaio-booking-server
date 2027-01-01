@@ -253,6 +253,63 @@ export default class SessionService extends Service {
     }
   }
 
+  // 撤销该用户除当前会话以外的其他未撤销会话；若当前 token 未命中已登记会话，则降级为撤销全部会话
+  async revokeOthers(userId: string | number, rawCurrentToken?: string | null): Promise<number> {
+    if (!userId || !this.checkDatabase()) return 0;
+    const { app } = this;
+    try {
+      const keepIds = new Set<number>();
+      const token = rawCurrentToken ? normalizeAccessToken(rawCurrentToken) : '';
+      if (token) {
+        const tokenHash = this.hashToken(token);
+        try {
+          const linkedRows: any = await app.mysql.query(
+            'SELECT DISTINCT t.session_id AS id FROM user_session_token t INNER JOIN user_session s ON s.id = t.session_id WHERE t.token_hash = ? AND s.user_id = ?',
+            [ tokenHash, String(userId) ]
+          );
+          if (Array.isArray(linkedRows)) {
+            for (const row of linkedRows) {
+              const sid = Number(row?.id);
+              if (Number.isInteger(sid) && sid > 0) keepIds.add(sid);
+            }
+          }
+        } catch (error: any) {
+          this.logger.error('Service - Session - revokeOthers linked - Error:', error.message);
+        }
+
+        const directRows: any = await app.mysql.query(
+          'SELECT id FROM user_session WHERE user_id = ? AND token_hash = ?',
+          [ String(userId), tokenHash ]
+        );
+        if (Array.isArray(directRows)) {
+          for (const row of directRows) {
+            const sid = Number(row?.id);
+            if (Number.isInteger(sid) && sid > 0) keepIds.add(sid);
+          }
+        }
+      }
+
+      if (keepIds.size > 0) {
+        const ids = Array.from(keepIds);
+        const placeholders = ids.map(() => '?').join(',');
+        const result: any = await app.mysql.query(
+          `UPDATE user_session SET revoked = 1 WHERE user_id = ? AND revoked = 0 AND id NOT IN (${placeholders})`,
+          [ String(userId), ...ids ]
+        );
+        return Number(result?.affectedRows || 0);
+      }
+
+      const result: any = await app.mysql.query(
+        'UPDATE user_session SET revoked = 1 WHERE user_id = ? AND revoked = 0',
+        [ String(userId) ]
+      );
+      return Number(result?.affectedRows || 0);
+    } catch (error: any) {
+      this.logger.error('Service - Session - revokeOthers - Error:', error.message);
+      return 0;
+    }
+  }
+
   // 全端下线：该用户全部未撤销会话置为已撤销，返回受影响行数
   async revokeAll(userId: string | number): Promise<number> {
     if (!userId || !this.checkDatabase()) return 0;

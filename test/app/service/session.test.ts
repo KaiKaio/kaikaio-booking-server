@@ -567,5 +567,66 @@ describe('test/app/service/session.test.ts', () => {
         assert.strictEqual(result[0].revoked, 0);
       });
     });
+
+    describe('revokeOthers() (issue #59)', () => {
+      it('should revoke all other sessions while keeping current session', async () => {
+        let updateSql = '';
+        let updateParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('SELECT DISTINCT t.session_id AS id')) {
+              return [{ id: 15 }];
+            }
+            if (sql.includes('SELECT id FROM user_session WHERE user_id = ? AND token_hash = ?')) {
+              return [];
+            }
+            if (sql.includes('UPDATE user_session SET revoked = 1')) {
+              updateSql = sql;
+              updateParams = params;
+              return { affectedRows: 2 };
+            }
+            return [];
+          },
+        });
+
+        const affected = await ctx.service.session.revokeOthers('u-1', 'Bearer current-token');
+
+        assert.strictEqual(affected, 2);
+        assert(updateSql.includes('WHERE user_id = ? AND revoked = 0 AND id NOT IN (?)'));
+        assert.deepStrictEqual(updateParams, [ 'u-1', 15 ]);
+      });
+
+      it('should fallback to revoking all sessions when current token is not registered', async () => {
+        let updateSql = '';
+        let updateParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1')) {
+              updateSql = sql;
+              updateParams = params;
+              return { affectedRows: 3 };
+            }
+            return [];
+          },
+        });
+
+        const affected = await ctx.service.session.revokeOthers('u-1', 'unregistered-token');
+
+        assert.strictEqual(affected, 3);
+        assert.strictEqual(updateSql, 'UPDATE user_session SET revoked = 1 WHERE user_id = ? AND revoked = 0');
+        assert.deepStrictEqual(updateParams, [ 'u-1' ]);
+      });
+
+      it('should return 0 when database throws error', async () => {
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('db error');
+          },
+        });
+
+        const affected = await ctx.service.session.revokeOthers('u-1', 'current-token');
+        assert.strictEqual(affected, 0);
+      });
+    });
   });
 });
